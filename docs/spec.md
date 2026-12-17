@@ -8,12 +8,12 @@ For how to run the commands, see [CLI reference](cli.md). For a gentle walkthrou
 
 A directory is longecho-compliant if and only if it has both of these:
 
-1. A root `README.md` or `README.txt` explaining what the data is.
+1. A root `README.md` or `README.txt` explaining what the data is. Any letter case counts (`Readme.md`, `README.TXT`), so a directory gets the same verdict on every filesystem. When there are several, `README.md` wins, then `README.txt`.
 2. At least one file in a durable format, no more than two directory levels below that README.
 
 That's it. No special files, no schema, no version numbers.
 
-A few things do not count as data. The README itself does not (nor its lowercase spellings `readme.md` and `readme.txt`, which longecho also accepts as the README), and neither do a handful of files that describe a code project rather than hold data: `CLAUDE.md`, `CHANGELOG.md`, `pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `.gitignore`, `.gitattributes`. Hidden files and folders (names starting with a dot) are skipped. So are `site/`, which is a view of the data rather than the data, and tool folders such as `node_modules`, `__pycache__`, `venv`, `dist`, and `build`. Durable files inside nested sources do count, so an archive whose data lives entirely in its sub-sources is compliant; this is also why a source's reported formats include its children's.
+A few things do not count as data. A README does not, in any letter case, and neither does a `SHA256SUMS` checksum list (see [Checksums](#checksums) below) or a handful of files that describe a code project rather than hold data: `CLAUDE.md`, `CHANGELOG.md`, `pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `.gitignore`, `.gitattributes`. Hidden files and folders (names starting with a dot) are skipped. So are `site/`, which is a view of the data rather than the data, and tool folders such as `node_modules`, `__pycache__`, `venv`, `dist`, and `build`. Durable files inside nested sources do count, so an archive whose data lives entirely in its sub-sources is compliant; this is also why a source's reported formats include its children's.
 
 Compliance checks **presence, not validity**. The tool confirms that a README exists and that at least one durable file exists. It does not parse, validate, or otherwise judge the contents of those files. An empty durable file still satisfies the rule: a zero-byte `data.jsonl` counts. Validity is a moving target that depends on tools and intent, while presence is something a future reader can verify with nothing but a file listing.
 
@@ -27,7 +27,7 @@ A check can also return warnings. They point at things a future reader might be 
 - **Directories not inspected.** longecho looks two levels below a source's README and no further. Directories deeper than that, which are not sources of their own, are named in one warning, because their files are neither checked nor listed in the site. Give such a directory its own README, or keep data closer to the top.
 - **SQLite sidecars at risk.** A SQLite database in write-ahead-log mode keeps recent changes in a `-wal` file next to it. Copy the `.db` alone and those changes may be lost. A non-empty `-wal`, or a leftover `-journal` from an interrupted write, raises a warning that says how to fold it back in. The `-shm` file is transient and never warns.
 
-Warnings cover only the files a source owns, so a nested source's warnings show up when you check that source, not its parent. `longecho check` prints them once it has found a README; `longecho query --json` includes them for each source that has any.
+Warnings cover only the files a source owns, so a nested source's warnings show up when you check that source, not its parent. A folder with a README but no durable data is not a source, so its files stay with the source above it and are warned about there; a lone `.docx` beside a README is never silently dropped. `longecho check` prints them once it has found a README; `longecho query --json` includes them for each source that has any.
 
 ## Durable formats
 
@@ -91,19 +91,60 @@ The README at the top of a whole archive (the root of a drive, or of the folder 
 The `contents` frontmatter field lists what is in a directory. Each entry uses the explicit `path:` form, with an optional `description`. The field plays two roles, and they depend on whether the entry points at a directory or a file.
 
 - **Directory entries** curate and order sub-sources for `longecho build`. Only listed directories become navigable sub-sources, and they appear in the order you list them.
-- **File entries** are informational metadata only. They tell a reader what the directory holds, but they do not change the build structure and are not surfaced separately in the generated site.
+- **File entries** are a guide for the reader. The generated site shows them first, in the order listed, under "What is here", each with its description and a link. They do not change the build structure. Entries that are missing, outside the directory, or already shown as a sub-source are left out of the guide.
 
-When `contents` names no directory (it is absent, empty, or lists only files), sub-source discovery is automatic: every longecho-compliant subdirectory appears, in alphabetical order. A directory entry for the directory itself (`path: .`) or for a path outside it is skipped, though it still makes the list curated.
+When `contents` names no directory (it is absent, empty, or lists only files), sub-source discovery is automatic: the nearest longecho source on each path down from the directory, however deep, in path order. A folder without a README, such as a `data/` folder that holds `data/records/`, does not hide the sources inside it. With no curation, `build` shows exactly the sources `query` finds, less the views (`site/` and anything an earlier `build` wrote). A directory entry for the directory itself (`path: .`) or for a path outside it is skipped, though it still makes the list curated.
 
 ## Recursive structure
 
 A longecho source can contain other longecho sources, and the structure is the same at every level. Each directory is a self-describing source with its own README. Archives may nest arbitrarily.
 
-Data files are source-scoped. Each source owns the files it directly contains, durable or not, down to two levels below its README. When the tool gathers a source's files it walks down but stops at any nested source, `site/` directory, or tool directory (such as `node_modules`), so a child's files belong to the child's detail view, not the parent's.
+Data files are source-scoped. Each source owns the files it directly contains, durable or not, down to two levels below its README. When the tool gathers a source's files it walks down but stops at any nested source, `site/` directory, or tool directory (such as `node_modules`), so a child's files belong to the child's detail view, not the parent's. Every visible file within that depth belongs to exactly one source.
+
+## The data dictionary (optional)
+
+A source may hold a `schema.yaml` beside its README that describes its records. Each top-level key names a collection. Its value may give a `description`, a `uri` template, a `record_count`, and the fields of a record under `fields` and `metadata_keys`, each with a `type`, a `count`, a `description`, and either a short list of `values` or one `example`. The shape belongs to [arkiv](https://github.com/queelius/arkiv), which defines it in its specification, section 1.4.
+
+longecho shows what it recognizes: `check --verbose` lists the collections, `query --json` includes them as `collections`, and the site shows a table of fields for each. It reads the file loosely. A `schema.yaml` is never required and never validated. A file in any other shape, or one that does not parse, describes nothing, and a value of the wrong type is ignored. Long values are shortened for display. Nothing in a `schema.yaml` affects compliance.
+
+## Checksums
+
+Compliance tells you whether a stranger could read an archive. It cannot tell you whether the bytes are the ones you saved: a disk can rot, a copy can stop halfway, a sync tool can overwrite the wrong file. For that, an archive can carry checksums.
+
+`longecho seal` writes a file named `SHA256SUMS` at the top of a folder. Each line holds the SHA-256 checksum of one file and its path, in exactly the format GNU `sha256sum` writes. So the check needs no longecho at all:
+
+```bash
+sha256sum -c SHA256SUMS          # Linux
+shasum -a 256 -c SHA256SUMS      # macOS
+```
+
+`longecho verify` does the same for every `SHA256SUMS` in a tree, and also names files that are new since the last seal (those are reported, not failures). It also checks every list that a checked list names, even when that folder has since been moved and linked back, and it fails when it finds a folder it cannot look inside, since that folder might hold a list.
+
+longecho reads lists written by other tools too: the `--tag` form (`SHA256 (name) = checksum`), and lines that end in a Windows line break. A line it cannot read as a checksum is never dropped without a word. `seal` refuses to rewrite such a list until you pass `--update`, and then names each line it left out.
+
+GNU `sha256sum` writes a name that holds a newline, a carriage return, or a backslash in an escaped form, and longecho does the same. GNU reads these back, but Perl's `shasum` and BusyBox may not. A file named `-` is written as `./-`, since `sha256sum -c` would read a bare `-` from standard input.
+
+What a seal lists:
+
+- Every regular file under the folder, at any depth. Unlike compliance, there is no depth limit.
+- Not hidden files or folders, tool folders (such as `node_modules`), symbolic links, or a site that `longecho build` made (it can be made again). A tool folder or a site that holds a `SHA256SUMS` of its own is sealed, so it is checked like any other. `seal` says how many of each it left out.
+- Not a SQLite `-shm` file, or a `-wal` or `-journal` file that is empty. A `-wal` that holds data is listed, because the database is incomplete without it.
+
+**Seals nest.** A folder below that has its own `SHA256SUMS` is listed in the parent as that one file instead of everything inside it. Checking the parent proves the child's list is the one that was sealed; checking the child proves its files. When a tool rewrites one folder and renews its list, one line of the parent goes out of date, and `seal --update` at the top records it.
+
+**A list is never quietly rewritten.** Sealing again adds files that are new. If a listed file has changed or is gone, `seal` writes nothing and names the files, because recording damage as the new truth would hide it for good. Pass `--update` when you made the changes. A file someone listed by hand stays listed. When a folder below gets its own list, the parent's entries for files in it are dropped only if that list, or a list it names in turn, records the same checksum; a file that changed in between counts as changed. A listed name that is now a folder or a broken link counts as gone. A list that names itself (as `find . -type f -exec sha256sum {} + > SHA256SUMS` makes) loses that line, since no list can hold its own checksum. If any file cannot be read, nothing is written, since a list without it would look complete. A folder with no file to list gets no list: an empty `SHA256SUMS` proves nothing, so `verify` reports one as a failure, as `sha256sum -c` does.
+
+`--force` only overrides the next rule; it never lets damage through.
+
+**Another tool's list is left alone.** Some tools write their own `SHA256SUMS` and use it to decide which files to replace on their next export; a file added to that list could be deleted then. A tool claims the list by naming `SHA256SUMS` in its README's `contents` and signing the README with a `generator` that is not longecho. For such a folder `seal` refuses to write the list, even when it is missing, unless you pass `--force`. Seal the folder above instead: the tool's list then becomes one line of yours. A `generator` alone is not a claim, since many tools sign folders they keep no list for.
+
+The file has no comment line. GNU `sha256sum` and `shasum` skip one, but BusyBox, common on small devices, reports it as a failed file.
+
+Checksums never affect compliance, and `SHA256SUMS` never counts as data or raises a warning.
 
 ## The site convention
 
-`longecho build` emits a single self-contained `site/index.html`: a single-file application with all content, CSS, and JavaScript inlined. README content and metadata are embedded as JSON, and client-side JavaScript handles navigation and search. Actual data files are linked by relative, percent-encoded path so the browser can open or download them; if you write the site outside the archive with `--output`, or a source is a symlink to somewhere else, those links are absolute `file://` URIs instead. Images, audio, and video that a browser can play are previewed inline with the browser's own elements (lazily, so a large photo folder does not load all at once): no decoders, no generated thumbnails. Which formats preview is derived from the format list. Each source's file list shows the files it owns, minus SQLite sidecars, and marks the ones `check` warns about. Because everything is inlined or relative, the site works from `file://` with no server.
+`longecho build` emits a single self-contained `site/index.html`: a single-file application with all content, CSS, and JavaScript inlined. README content and metadata are embedded as JSON, and client-side JavaScript handles navigation and search. Actual data files are linked by relative, percent-encoded path so the browser can open or download them; if you write the site outside the archive with `--output`, or a source is a symlink to somewhere else, those links are absolute `file://` URIs instead. Links inside each README are rewritten so that they work from the page: a README's link to `text/index.md` reaches that file, not `site/text/index.md`. Web addresses, in-page anchors, and links to files that do not exist are left as written. Images, audio, and video that a browser can play are previewed inline with the browser's own elements (lazily, so a large photo folder does not load all at once): no decoders, no generated thumbnails. Which formats preview is derived from the format list. Each source's file list shows the files it owns, minus SQLite sidecars, grouped by folder (folded when there are many), and marks the ones `check` warns about. Each sub-source card shows its path, so two sources with the same name can be told apart. Because everything is inlined or relative, the site works from `file://` with no server.
 
 The generated `site/` directory is itself longecho-compliant: longecho writes it a `README.md` with frontmatter, so it appears in query results like any other source.
 

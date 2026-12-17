@@ -13,8 +13,10 @@ from rich.text import Text
 
 from . import __version__
 from .build import build_site, make_json_safe
-from .checker import ComplianceWarning, EchoSource, check_compliance
+from .checker import SUMS_NAME, ComplianceWarning, EchoSource, check_compliance
 from .discovery import discover_sources, search_sources
+from .fixity import seal as seal_folder
+from .fixity import verify as verify_tree
 from .formats import (
     DURABILITY_CRITERIA,
     DURABLE_FORMAT_CATEGORIES,
@@ -31,7 +33,7 @@ app = typer.Typer(
 
 console = Console()
 
-# How many paths `check --verbose` lists under each warning.
+# How many paths are listed under each warning or checksum result.
 MAX_WARNING_PATHS: int = 5
 
 
@@ -42,9 +44,21 @@ def _truncate(text: str, max_length: int) -> str:
     return text[: max_length - 3] + "..."
 
 
+def _printable(value: object) -> str:
+    """Text any terminal can take. A file name that is not UTF-8 reaches us as
+    lone surrogates, which cannot be printed, so those become ``\\udce9``."""
+    return str(value).encode("utf-8", "backslashreplace").decode("utf-8")
+
+
 def _lit(value: object) -> str:
     """Untrusted text (paths, README fields, messages) for a markup string."""
-    return escape(str(value))
+    return escape(_printable(value))
+
+
+def _print_json(data: object) -> None:
+    """Plain stdout, since Rich would wrap lines and break the JSON. The escape
+    ``_printable`` writes is also how JSON spells a lone surrogate."""
+    print(_printable(json.dumps(data, indent=2, ensure_ascii=False)))
 
 
 def _print_warnings(
@@ -53,12 +67,16 @@ def _print_warnings(
     """Print warnings under a check result; with verbose, name the files."""
     for w in warnings:
         console.print(f"  [yellow]![/yellow] {_lit(w.message)}", highlight=False)
-        if not verbose:
-            continue
-        for p in w.paths[:MAX_WARNING_PATHS]:
-            console.print(f"      [dim]{_lit(p.relative_to(root).as_posix())}[/dim]", highlight=False)
-        if len(w.paths) > MAX_WARNING_PATHS:
-            console.print(f"      [dim]and {len(w.paths) - MAX_WARNING_PATHS} more[/dim]")
+        if verbose:
+            _print_paths([p.relative_to(root).as_posix() for p in w.paths])
+
+
+def _print_paths(paths: list[str], label: str = "") -> None:
+    """List the first few paths under a result, and say how many more there are."""
+    for path in paths[:MAX_WARNING_PATHS]:
+        console.print(f"      {label}[dim]{_lit(path)}[/dim]", highlight=False, soft_wrap=True)
+    if len(paths) > MAX_WARNING_PATHS:
+        console.print(f"      {label}[dim]and {len(paths) - MAX_WARNING_PATHS} more[/dim]")
 
 
 def version_callback(value: bool) -> None:
@@ -85,6 +103,8 @@ def main(
 
     1. A README.md or README.txt explaining the data
     2. Data stored in durable formats (SQLite, JSON, Markdown, etc.)
+
+    seal and verify keep SHA256SUMS checksums, so damage can be found later.
     """
     pass
 
@@ -102,6 +122,7 @@ def check(
     verbose: bool = typer.Option(
         False,
         "--verbose",
+        "-v",
         "-V",
         help="Show detailed information.",
     ),
@@ -126,6 +147,10 @@ def check(
                 for key, val in s.frontmatter.items():
                     if key not in ("name", "description", "contents"):
                         console.print(f"  [dim]{_lit(key)}:[/dim] {_lit(val)}")
+            for c in s.collections:
+                size = "" if c.record_count is None else f", {c.record_count:,} records"
+                about = f": {c.description}" if c.description else ""
+                console.print(f"  [dim]Collection:[/dim] {_lit(c.name)}{size}{_lit(about)}")
         _print_warnings(result.warnings, path, verbose)
     else:
         console.print(f"[red]\u2717[/red] Not longecho-compliant: {_lit(path)}")
@@ -191,6 +216,8 @@ def query(
             }
             if s.frontmatter:
                 entry["frontmatter"] = make_json_safe(s.frontmatter)
+            if s.collections:
+                entry["collections"] = [c.to_json() for c in s.collections]
             warnings = s.warnings
             if warnings:
                 entry["warnings"] = [
@@ -202,7 +229,7 @@ def query(
                     for w in warnings
                 ]
             output.append(entry)
-        print(json.dumps(output, indent=2, ensure_ascii=False))
+        _print_json(output)
         return
 
     if not sources:
@@ -219,10 +246,10 @@ def query(
 
         for s in sources:
             table.add_row(
-                Text(str(s.name)),
-                Text(str(s.path)),
+                Text(_printable(s.name)),
+                Text(_printable(s.path)),
                 ", ".join(s.durable_formats[:3]),
-                Text(_truncate(s.description or "", 50)),
+                Text(_printable(_truncate(s.description or "", 50))),
             )
 
         console.print(table)
@@ -293,6 +320,123 @@ def build(
         raise typer.Exit(code=1)
 
 
+@app.command()
+def seal(
+    path: Path = typer.Argument(
+        ".",
+        help="Directory to seal (default: current directory).",
+        exists=True,
+        file_okay=False,
+        dir_okay=True,
+        resolve_path=True,
+    ),
+    update: bool = typer.Option(
+        False,
+        "--update",
+        "-u",
+        help="Accept files that changed or are gone since the last seal.",
+    ),
+    force: bool = typer.Option(
+        False,
+        "--force",
+        "-f",
+        help=f"Replace a {SUMS_NAME} that another tool keeps.",
+    ),
+):
+    """Write SHA256SUMS, so later damage to any file can be found."""
+    with console.status("Reading every file..."):
+        result = seal_folder(path, update=update, force=force)
+
+    if result.written:
+        console.print(f"[green]\u2713[/green] Sealed: {_lit(path)}")
+        console.print(f"  {result.listed} file(s) in {SUMS_NAME}", highlight=False)
+    else:
+        console.print(f"[red]\u2717[/red] Not sealed: {_lit(path)}")
+        console.print(f"  {_lit(result.error)}", highlight=False)
+    _print_paths(result.changed, "changed  ")
+    _print_paths(result.missing, "gone     ")
+    _print_paths(result.dropped, "dropped  " if result.written else "not used  ")
+    if not result.written:
+        raise typer.Exit(code=1)
+
+    if result.sealed_below:
+        console.print(
+            f"  {len(result.sealed_below)} folder(s) below keep their own {SUMS_NAME}:",
+            highlight=False,
+        )
+        _print_paths(result.sealed_below)
+    if result.left_out:
+        left_out = ", ".join(f"{n} {reason}" for reason, n in sorted(result.left_out.items()))
+        console.print(f"  [dim]Left out:[/dim] {left_out}", highlight=False)
+    console.print("  [dim]Check it with or without longecho:[/dim]")
+    console.print("    longecho verify", highlight=False)
+    console.print(f"    sha256sum -c {SUMS_NAME}", highlight=False)
+
+
+@app.command()
+def verify(
+    path: Path = typer.Argument(
+        ".",
+        help="Directory to verify (default: current directory).",
+        exists=True,
+        file_okay=False,
+        dir_okay=True,
+        resolve_path=True,
+    ),
+    json_format: bool = typer.Option(
+        False,
+        "--json",
+        "-j",
+        help="Output as JSON.",
+    ),
+):
+    """Check every SHA256SUMS in a tree: is anything damaged or missing?"""
+    with console.status("Reading every file..."):
+        reports = verify_tree(path)
+
+    def name(folder: Path) -> str:
+        return f"./{folder.relative_to(path).as_posix()}" if folder != path else "."
+
+    if json_format:
+        _print_json([
+            {
+                "path": name(r.folder),
+                "intact": r.intact,
+                "unchanged": r.unchanged,
+                "changed": r.changed,
+                "missing": r.missing,
+                "unreadable": r.unreadable,
+                "malformed": r.malformed,
+                "unlisted": r.unlisted,
+            }
+            for r in reports
+        ])
+    else:
+        for r in reports:
+            mark = "[green]\u2713[/green]" if r.intact else "[red]\u2717[/red]"
+            console.print(f"{mark} {_lit(name(r.folder))}: {r.unchanged} unchanged", highlight=False)
+            _print_paths(r.changed, "changed     ")
+            _print_paths(r.missing, "missing     ")
+            if "." in r.unreadable:
+                console.print("  [red]cannot look inside this folder[/red]", highlight=False)
+            _print_paths([n for n in r.unreadable if n != "."], "unreadable  ")
+            _print_paths(r.malformed, "not a checksum line  ")
+            if r.empty:
+                console.print("  [red]the list names no files[/red]", highlight=False)
+            if r.unlisted:
+                console.print(f"  [yellow]![/yellow] {len(r.unlisted)} file(s) not in the list yet:",
+                              highlight=False)
+                _print_paths(r.unlisted)
+        if not reports:
+            console.print(
+                f"[yellow]No {SUMS_NAME} under {_lit(path)}[/yellow]\n"
+                "  Run `longecho seal` to write one."
+            )
+
+    if not reports or not all(r.intact for r in reports):
+        raise typer.Exit(code=1)
+
+
 def _format_spec() -> str:
     """Generate the spec summary from structured data."""
     lines = [
@@ -325,8 +469,10 @@ def _format_spec() -> str:
         "",
         "  The contents field lists what's in a directory. Its directory entries",
         "  control curation (only listed directories built) and ordering. File",
-        "  entries are informational. When it names no directory, the tool",
-        "  auto-discovers compliant subdirectories alphabetically.",
+        "  entries are a guide, shown first in the site. When it names no",
+        "  directory, the tool finds the nearest sources below, at any depth.",
+        "",
+        "  A schema.yaml data dictionary, if present, is shown; never required.",
         "",
         "Durable Formats:",
         "  A format is durable when it does well, on balance, on the",
@@ -351,6 +497,11 @@ def _format_spec() -> str:
         "  longecho build generates a single-file application (site/index.html) with all",
         "  content inlined. Works from file:// with no server. The site/ directory is",
         "  itself longecho-compliant.",
+        "",
+        "Checksums (separate from compliance):",
+        "  longecho seal writes SHA256SUMS; longecho verify checks every one in a",
+        "  tree. sha256sum -c SHA256SUMS checks one without longecho. A folder",
+        "  with its own SHA256SUMS is one line in its parent's.",
         "",
         "Full spec: https://queelius.github.io/longecho/spec/",
     ]
@@ -408,7 +559,7 @@ def formats(
             }
             for f in FORMATS
         ]
-        print(json.dumps(entries, indent=2, ensure_ascii=False))
+        _print_json(entries)
         return
 
     console.print("[bold]longecho Durable Formats[/bold]")

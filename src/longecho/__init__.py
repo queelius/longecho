@@ -14,6 +14,7 @@ from .checker import (
     parse_readme,
 )
 from .discovery import discover_sources, matches_query, search_sources
+from .fixity import SealResult, VerifyReport, seal, verify
 from .formats import (
     DURABILITY_CRITERIA,
     DURABLE_FORMAT_CATEGORIES,
@@ -22,18 +23,23 @@ from .formats import (
     Reader,
     format_for,
 )
+from .schema import Collection, Field
 
 __all__ = [
     "DURABILITY_CRITERIA",
     "DURABLE_FORMAT_CATEGORIES",
     "FORMATS",
     "BuildResult",
+    "Collection",
     "ComplianceResult",
     "ComplianceWarning",
     "EchoSource",
+    "Field",
     "Format",
     "Reader",
     "Readme",
+    "SealResult",
+    "VerifyReport",
     "WarningKind",
     "__version__",
     "build_site",
@@ -44,4 +50,6 @@ __all__ = [
     "matches_query",
     "parse_readme",
     "search_sources",
+    "seal",
+    "verify",
 ]

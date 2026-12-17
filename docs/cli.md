@@ -1,12 +1,12 @@
 # CLI Reference
 
-Five commands: `check`, `query`, `build`, `spec`, and `formats`. `check`, `query`, and `build` take a `PATH` argument that defaults to the current directory, so you can run them from inside an archive with no path at all. Where a command offers `--json`, that output is plain text written straight to stdout (not Rich-wrapped), so it pipes cleanly into `jq`.
+Seven commands: `check`, `query`, `build`, `seal`, `verify`, `spec`, and `formats`. All but the last two take a `PATH` argument that defaults to the current directory, so you can run them from inside an archive with no path at all. Where a command offers `--json`, that output is plain text written straight to stdout (not Rich-wrapped), so it pipes cleanly into `jq`.
 
 For the rules these commands enforce, see [Specification](spec.md).
 
 ## check
 
-Report whether a directory is longecho-compliant. A directory passes if it has a `README.md` or `README.txt` and at least one file in a durable format. longecho checks for the presence of these things, not the correctness of their contents. When a directory fails, `check` prints a human-readable reason and exits non-zero. Once it has found a README it also prints warnings, pass or fail: files that are neither in a durable format nor UTF-8 text, SQLite databases with unsaved changes in a `-wal` or `-journal` sidecar, and directories too deep to inspect. Warnings never change the exit code. Add `--verbose` (`-V`; lowercase `-v` is `--version`) to see the README path, description, durable formats, which readers can open the source's own files, any extra frontmatter, and the files behind each warning.
+Report whether a directory is longecho-compliant. A directory passes if it has a `README.md` or `README.txt` and at least one file in a durable format. longecho checks for the presence of these things, not the correctness of their contents. When a directory fails, `check` prints a human-readable reason and exits non-zero. Once it has found a README it also prints warnings, pass or fail: files that are neither in a durable format nor UTF-8 text, SQLite databases with unsaved changes in a `-wal` or `-journal` sidecar, and directories too deep to inspect. Warnings never change the exit code. Add `--verbose` (`-v` or `-V`) to see the README path, description, durable formats, which readers can open the source's own files, any extra frontmatter, the collections a `schema.yaml` describes, and the files behind each warning. (Before a command, `longecho -v` still prints the version.)
 
 Exit codes: `0` compliant, `1` not compliant, `2` the path does not exist or is not a directory.
 
@@ -18,7 +18,7 @@ longecho check ~/archive
 
 Find, search, and filter sources across a tree. With no options it walks the filesystem and lists every longecho-compliant source it finds, indented by depth.
 
-`--search "term"` does a case-insensitive text search across each source's name, description, README body, and frontmatter values, and keeps only the matches. `--depth` bounds how deep the walk descends (`0` means the root only). `--table` renders the results as a table instead of the default indented tree. `--json` emits structured records (path, name, description, durable formats, frontmatter, and `warnings` when there are any) for downstream tooling. Each warning has a `kind` (`unrecognized-format`, `sidecar-at-risk`, or `not-inspected`), a `message`, and the `paths` it concerns, relative to the source.
+`--search "term"` does a case-insensitive text search across each source's name, description, README body, and frontmatter values, and keeps only the matches. `--depth` bounds how deep the walk descends (`0` means the root only). `--table` renders the results as a table instead of the default indented tree. `--json` emits structured records (path, name, description, durable formats, frontmatter, and `collections` and `warnings` when there are any) for downstream tooling. Each warning has a `kind` (`unrecognized-format`, `sidecar-at-risk`, or `not-inspected`), a `message`, and the `paths` it concerns, relative to the source.
 
 ```bash
 longecho query ~/
@@ -34,12 +34,35 @@ longecho query ~/ --json | jq '.[].name'
 
 ## build
 
-Generate a single-file browsable site at `site/index.html`. The page inlines every README and all metadata as JSON, with client-side navigation and search, and links to your data files by relative path. Images, audio, and video a browser can play get an inline preview; files `check` would warn about are listed and marked. Because everything is self-contained, it opens straight from `file://` with no server.
+Generate a single-file browsable site at `site/index.html`. The page inlines every README and all metadata as JSON, with client-side navigation and search, and links to your data files by relative path. It shows every source below the archive however deep, each with its path; the `contents` file entries as a guide; the data dictionary from a `schema.yaml`; and the files grouped by folder. Images, audio, and video a browser can play get an inline preview; files `check` would warn about are listed and marked. Because everything is self-contained, it opens straight from `file://` with no server.
 
 If the target `site/` is not empty and was not generated by longecho (another tool's stamp, or no README at all), `build` refuses to overwrite it. Pass `--force` (or `-f`) to override that protection. Use `--output` to write elsewhere (outside the archive, data links become absolute `file://` URIs; the archive directory itself, or one containing it, is refused), or `--open` to launch the result in a browser.
 
 ```bash
 longecho build ~/archive
+```
+
+## seal
+
+Write a `SHA256SUMS` file listing the SHA-256 checksum of every file in a directory, at any depth. A folder below that has its own `SHA256SUMS` is listed as that one file. Hidden files, tool folders, symbolic links, and sites made by `longecho build` are left out, and `seal` says how many. The file is in `sha256sum` format, so `sha256sum -c SHA256SUMS` checks it without longecho.
+
+Sealing a directory again adds new files. If a listed file has changed or is gone, `seal` writes nothing, names the files, and exits `1`. Pass `--update` (`-u`) to accept those changes once you know you made them. `--update` is also how to rewrite a list that holds lines longecho cannot read as checksums; it names each line it drops. A `SHA256SUMS` that another tool keeps (its README lists `SHA256SUMS` in `contents` and names that tool as `generator`) is refused unless you pass `--force` (`-f`), even when the file is missing. If any file cannot be read, or there is no file to list, nothing is written.
+
+```bash
+longecho seal ~/archive
+longecho seal --update ~/archive
+```
+
+## verify
+
+Check every `SHA256SUMS` under a directory, the directory's own first, and every list that a checked list names (even through a link). For each list it reports files that changed, are missing, or cannot be read, and lines that are not checksums. A folder it cannot look inside is reported as a failure. Files that are new since the seal are named but are not a failure. Exit codes: `0` every list intact, `1` anything changed or missing, a list that names no files, a folder it cannot look inside, or no `SHA256SUMS` found. `--json` prints one record per list (`path`, `intact`, `unchanged`, `changed`, `missing`, `unreadable`, `malformed`, `unlisted`).
+
+```bash
+longecho verify ~/archive
+```
+
+```bash
+longecho verify ~/archive --json | jq '.[] | select(.intact | not) | .path'
 ```
 
 ## spec

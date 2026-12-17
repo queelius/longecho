@@ -43,7 +43,7 @@ The boundaries here are deliberate. Each one is a choice about what durability a
 
 It is not an autonomous daemon or a "digital ghost." It runs when you run it and stops when you stop. It creates no fake presence and speaks for no one. The archive responds because you and your tools made it legible, not because anything is pretending to be alive.
 
-It does not validate your file contents. `longecho check` confirms that a README and durable files are present, not that the bytes inside them are correct or complete. Presence, not validity. The future reader judges the contents; longecho only makes sure they are there to be judged.
+It does not validate your file contents. `longecho check` confirms that a README and durable files are present, not that the bytes inside them are correct or complete. Presence, not validity. The future reader judges the contents; longecho only makes sure they are there to be judged. `longecho seal` and `verify` go one step further, and only one: they confirm the bytes are the same ones you saved, not that they were right.
 
 It does not read inside archives. A `.zip`, `.gz`, or `.tgz` counts as a durable format, but longecho treats it as an opaque transport container and never traverses into it. To work with what is inside, extract first.
 

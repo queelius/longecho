@@ -22,12 +22,13 @@ classifiers = [
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
 ]
 dependencies = [
     "typer>=0.9.0",
     "rich>=13.0.0",
     "jinja2>=3.0.0",
-    "markdown>=3.0.0",
+    "markdown>=3.3",
     "pyyaml>=6.0.0",
 ]
 
@@ -77,7 +78,7 @@ line-length = 88
 target-version = ["py39"]
 
 [tool.mypy]
-python_version = "3.9"
+python_version = "3.10"  # the oldest mypy still checks; tests cover 3.9
 warn_return_any = true
 warn_unused_configs = true
 disallow_untyped_defs = false  # Gradual typing

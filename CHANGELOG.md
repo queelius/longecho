@@ -7,6 +7,85 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Tried on two real llm-memex exports (3,407 and 130 conversations) under one
+hand-written README, and on a tree of 3,026 sources. The changes below come
+from what that showed.
+
+### Added
+- `longecho seal` writes `SHA256SUMS`, a SHA-256 checksum for every file in a
+  folder at any depth, in the format `sha256sum` writes, so
+  `sha256sum -c SHA256SUMS` checks it with no longecho installed.
+  `longecho verify` checks every `SHA256SUMS` in a tree and exits `1` if
+  anything changed or is missing; files new since the seal are named but are
+  not a failure. A folder that has its own `SHA256SUMS` (such as an
+  llm-memex export) is listed in its parent as that one file. Sealing again
+  adds new files but writes nothing if a listed file changed or is gone,
+  until you pass `--update`. A list another tool keeps (its README lists
+  `SHA256SUMS` in `contents` under that tool's `generator`, as llm-memex
+  does) is refused without `--force`. Lists written by `sha256sum --tag`
+  or saved with Windows line breaks are read too. Checksums never
+  affect compliance. Python API: `longecho.seal()` and `longecho.verify()`.
+- A `schema.yaml` data dictionary, in the shape arkiv writes, is read
+  loosely and shown: collections in `check --verbose`, a `collections` list
+  in `query --json`, and a table of fields per collection in the site.
+  Nothing in it is required or validated, and any other shape is ignored.
+  Python API: `EchoSource.collections`.
+- The site shows `contents` file entries first, under "What is here", with
+  their descriptions and links. They still do not change which sources the
+  site shows.
+- `check -v` now means `--verbose`, like `-V`. `longecho -v` before a command
+  still prints the version.
+- Tests run in CI on Python 3.9, 3.11, and 3.13, plus a job with the lowest
+  version of every dependency, along with ruff and mypy.
+
+### Changed
+- **Behavior change:** `build` finds sub-sources at any depth below a folder
+  without a README. An llm-memex export keeps its arkiv records in
+  `data/arkiv/`, under a `data/` folder with no README; `query` listed that
+  source but the site left it out, with its files. With no curation the site
+  now shows exactly the sources `query` finds, less the views (`site/` and
+  anything an earlier `build` wrote).
+- **Behavior change:** a folder with a README but no durable data is not a
+  source, so its files now stay with the source above it. Before, a README
+  beside a lone `.docx` made the file belong to no source at all: it was
+  neither listed nor warned about anywhere.
+- **Behavior change:** a README in any letter case (`Readme.md`,
+  `README.TXT`) counts, on every filesystem. The verdict used to depend on
+  whether the filesystem ignores case.
+- The site groups each source's files by folder, folded when there are more
+  than 30, and each sub-source card shows its path, so two sources with the
+  same name can be told apart.
+- `query` is several times faster on large trees. Over 187,594 folders it
+  used 17 to 26 seconds of CPU time instead of 77 to 86, and `query --json`
+  24 to 42 instead of 87 to 92 (two alternating runs each). Each folder is
+  listed once per command, and a README is rendered only until its title and
+  first paragraph are found (the result is the same for all 3,498 READMEs
+  tested).
+- The Markdown dependency floor is now 3.3. The old floor, 3.0, could not be
+  imported with current setuptools.
+
+### Fixed
+- A README's YAML frontmatter was printed as a block of plain text above the
+  README in the site. Only the body is rendered now; the frontmatter is
+  shown as metadata, as before.
+- Relative links inside a README pointed at the wrong place in the site
+  (they resolved against `site/`); they now reach the file they name.
+- A frontmatter date that does not exist (`date: 2025-13-45`) crashed
+  `check`, `query`, and `build`. That frontmatter is now ignored, like any
+  other YAML that does not parse.
+- A README starting with a byte-order mark had its frontmatter ignored and
+  shown as the description.
+- A file name that is not valid UTF-8 crashed `check --verbose` and
+  `query --json`. It is printed with the odd byte escaped (`caf\udce9.json`),
+  and the site links to it correctly.
+- Frontmatter lists and mappings showed in the site as `[object Object]`.
+- `name: 2024` in frontmatter (a number to YAML) crashed `build`.
+- If `site/index.html` was a link to a file in the archive, `build` wrote
+  the page into that file, replacing it. The site's files are now written
+  to a temporary file and renamed, so a link is replaced and its target is
+  left as it was.
+- A folder whose name is not valid UTF-8 crashed `build`.
+
 ## [0.6.1] - 2026-10-25
 
 Fixes from an independent code review of 0.6.0.
