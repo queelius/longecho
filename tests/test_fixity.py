@@ -18,6 +18,18 @@ SUMS = "SHA256SUMS"
 runner = CliRunner()
 
 
+def _is_gnu_sha256sum() -> bool:
+    """Ubuntu 25.10 and later ship a different sha256sum (uutils)."""
+    try:
+        version = subprocess.run(["sha256sum", "--version"], capture_output=True, text=True)
+    except OSError:
+        return False
+    return "GNU coreutils" in version.stdout
+
+
+GNU_SHA256SUM = _is_gnu_sha256sum()
+
+
 def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -63,11 +75,23 @@ class TestSeal:
         # busybox counts a comment line as a failed file, so there is none.
         assert not any(line.startswith("#") for line in text.splitlines())
 
-    @pytest.mark.skipif(not shutil.which("sha256sum"), reason="needs coreutils")
+    @pytest.mark.skipif(not shutil.which("sha256sum"), reason="needs sha256sum")
     def test_sha256sum_agrees_without_longecho(self, archive):
         (archive / "two words.txt").write_text("x")
+        (archive / " leading space.txt").write_text("y")
+        (archive / "-").write_text("z")
+        seal(archive)
+        done = subprocess.run(
+            ["sha256sum", "--strict", "-c", SUMS], cwd=archive, capture_output=True
+        )
+        assert done.returncode == 0, done.stderr
+
+    @pytest.mark.skipif(not GNU_SHA256SUM, reason="needs GNU coreutils")
+    def test_gnu_reads_escaped_names(self, archive):
+        """GNU's own escaping; other sha256sum programs may not read it."""
         (archive / "line\nbreak.txt").write_text("y")
         (archive / "back\\slash.txt").write_text("z")
+        (archive / "carriage\rreturn.txt").write_text("w")
         seal(archive)
         done = subprocess.run(
             ["sha256sum", "--strict", "-c", SUMS], cwd=archive, capture_output=True

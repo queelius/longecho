@@ -17,11 +17,13 @@ jobs:
         python-version: ['3.9', '3.11', '3.13']
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: ${{ matrix.python-version }}
-      - run: pip install -e ".[dev]"
-      - run: pytest -q
+      # uv, since setup-python has no 3.9 for the newest Ubuntu runners.
+      - uses: astral-sh/setup-uv@v6
+      - run: uv venv --python ${{ matrix.python-version }}
+      - run: uv pip install -e ".[dev]"
+      - name: Which sha256sum the integration tests use
+        run: sha256sum --version | head -1
+      - run: .venv/bin/python -m pytest -q
 
   oldest:
     # The lowest version of each dependency that pyproject.toml allows.
