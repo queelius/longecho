@@ -69,6 +69,8 @@ An independent read-only review by Codex (`codex exec -s read-only`) was cut off
 
 A second review, by a Claude Opus reviewer given only the code and the spec, looked at `fixity.py` alone and reproduced nine more problems. Most serious: `--force` skipped the check for lines that are not checksums, and lists with Windows line breaks or in `sha256sum --tag` form were not read, so a damaged file's new checksum could be recorded with no change reported. Also: `verify` did not follow a child list that a parent list names once the child was moved and linked back, or in a folder it could not list; a file could be handed over to a list in a hidden folder that nothing checks; a NUL in a listed name crashed `verify`; a list that names itself could never be renewed; a listed name that had become a folder could not be dropped; a file named `-` was written so that `sha256sum -c` reads standard input; and a sealed folder named like a tool folder (`env`, `dist`) was never checked. All are fixed with tests. Its fuzzer, 400 random sequences of adding, changing, deleting and moving files and sealing at either level (about 7,900 seals), finds no violation after the fixes. One difference from GNU remains on purpose: a name with a NUL byte is reported as unreadable, where GNU checks the name up to the NUL.
 
+CI on GitHub then showed that Ubuntu 26.04 runners ship uutils coreutils 0.10.0 as `sha256sum`. It reads plain names (spaces, a leading space, `./-`) but rejects GNU's escaped lines. The integration test now checks plain names against any `sha256sum` and escaped names only against GNU, and the docs name the limit.
+
 ## Not doing
 
 - No recursive `check`. `query --json` already reports warnings for every source.

@@ -236,7 +236,7 @@ Open index.html in any browser to explore.
 
 ## Checksums
 
-`longecho seal` writes a `SHA256SUMS` file: one SHA-256 checksum for every file under the folder. Later, `longecho verify` reads each file again and reports any that changed or went missing. The file is in the format `sha256sum` writes, so any Linux machine can check it with no longecho installed. On a Mac, `shasum -a 256 -c SHA256SUMS` does the same, except for file names that hold a newline or a backslash.
+`longecho seal` writes a `SHA256SUMS` file: one SHA-256 checksum for every file under the folder. Later, `longecho verify` reads each file again and reports any that changed or went missing. The file is in the format `sha256sum` writes, so any Linux machine can check it with no longecho installed. On a Mac, `shasum -a 256 -c SHA256SUMS` does the same. One limit: a file name that holds a newline or a backslash is written in GNU's escaped form, which GNU coreutils reads but other programs may not, among them the `sha256sum` in Ubuntu 26.04 (uutils) and macOS `shasum`.
 
 ```bash
 longecho seal ~/archive                    # write SHA256SUMS

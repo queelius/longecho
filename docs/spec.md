@@ -122,7 +122,7 @@ shasum -a 256 -c SHA256SUMS      # macOS
 
 longecho reads lists written by other tools too: the `--tag` form (`SHA256 (name) = checksum`), and lines that end in a Windows line break. A line it cannot read as a checksum is never dropped without a word. `seal` refuses to rewrite such a list until you pass `--update`, and then names each line it left out.
 
-GNU `sha256sum` writes a name that holds a newline, a carriage return, or a backslash in an escaped form, and longecho does the same. GNU reads these back, but Perl's `shasum` and BusyBox may not. A file named `-` is written as `./-`, since `sha256sum -c` would read a bare `-` from standard input.
+GNU `sha256sum` writes a name that holds a newline, a carriage return, or a backslash in an escaped form, and longecho does the same. GNU reads these back. Other programs may not: uutils 0.10, the `sha256sum` in Ubuntu 26.04, reports such lines as improperly formatted, and Perl's `shasum` and BusyBox fail on some of them. Plain names work with all of them. A file named `-` is written as `./-`, since `sha256sum -c` would read a bare `-` from standard input.
 
 What a seal lists:
 
