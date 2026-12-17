@@ -165,8 +165,10 @@ def _readme_url(url: str, folder: Path, output_path: Path, root: Path) -> str:
     """A URL from ``folder``'s README, as the page must write it.
 
     A README links relative to its own folder, but the page lives somewhere
-    else. Only links that reach a real file are rewritten; web addresses,
-    fragments, and broken links are left as they are.
+    else. Only links that reach a real file in the archive, or in the
+    README's own source, are rewritten. Web addresses, fragments, broken
+    links, and links to anywhere else are left as written, so the page
+    never spells out where other files on this computer are.
     """
     parts = urlsplit(url)
     if parts.scheme or parts.netloc or not parts.path:
@@ -175,7 +177,10 @@ def _readme_url(url: str, folder: Path, output_path: Path, root: Path) -> str:
     try:
         if not target.exists():
             return url
+        reached = target.resolve()
     except (OSError, ValueError):
+        return url
+    if not (reached.is_relative_to(root.resolve()) or reached.is_relative_to(folder.resolve())):
         return url
     suffix = f"?{parts.query}" if parts.query else ""
     return _link(target, output_path, root) + suffix + (f"#{parts.fragment}" if parts.fragment else "")

@@ -1164,6 +1164,17 @@ class TestReadmeInThePage:
         for url in ("https://example.com/a.json", "#part", "missing.md"):
             assert f'href="{url}"' in html
 
+    def test_links_out_of_the_archive_are_left_as_written(self, temp_dir):
+        """Rewriting them would put this computer's paths into the page."""
+        outside = temp_dir.parent / f"{temp_dir.name}-outside.md"
+        outside.write_text("x")
+        try:
+            html = self._html(temp_dir, f"# T\n\n[o](../{outside.name}) [h](/etc/hostname)")
+        finally:
+            outside.unlink()
+        assert f'href="../{outside.name}"' in html and 'href="/etc/hostname"' in html
+        assert "file://" not in html
+
     def test_a_childs_links_start_from_the_child(self, temp_dir):
         child = temp_dir / "child"
         child.mkdir()
