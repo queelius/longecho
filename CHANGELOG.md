@@ -70,6 +70,8 @@ from what that showed.
   shown as metadata, as before.
 - Relative links inside a README pointed at the wrong place in the site
   (they resolved against `site/`); they now reach the file they name.
+  Links to files outside the archive are left as written, so the page never
+  holds a local path.
 - A frontmatter date that does not exist (`date: 2025-13-45`) crashed
   `check`, `query`, and `build`. That frontmatter is now ignored, like any
   other YAML that does not parse.
