@@ -213,9 +213,9 @@ class TestQueryCommand:
         # Children should be indented
         lines = result.stdout.split("\n")
         # Find lines with source names (cyan-colored in rich output)
-        name_lines = [l for l in lines if "./" in l or l.strip().startswith(".")]
+        name_lines = [x for x in lines if "./" in x or x.strip().startswith(".")]
         # At least one line should start with more spaces than another
-        indents = [len(l) - len(l.lstrip()) for l in name_lines if l.strip()]
+        indents = [len(x) - len(x.lstrip()) for x in name_lines if x.strip()]
         if len(indents) > 1:
             assert max(indents) > min(indents), "Expected varying indentation for tree display"
 
@@ -344,3 +344,35 @@ class TestModuleEntryPoint:
         )
         assert result.returncode == 0
         assert "longecho version" in result.stdout
+
+
+class TestSpecMentionsChecksums:
+    def test_seal_and_verify(self):
+        out = runner.invoke(app, ["spec"]).stdout
+        assert "longecho seal" in out and "sha256sum -c SHA256SUMS" in out
+
+
+class TestVerboseShortFlag:
+    def test_check_accepts_either_case(self, echo_compliant_dir):
+        for flag in ("-v", "-V", "--verbose"):
+            assert "README:" in runner.invoke(app, ["check", flag, str(echo_compliant_dir)]).stdout
+
+
+class TestNamesThatAreNotUtf8:
+    def test_every_listing_prints_them(self, temp_dir):
+        import os
+
+        import pytest
+
+        (temp_dir / "README.md").write_text("# T\n\nT.")
+        (temp_dir / "a.json").write_text("{}")
+        try:
+            with open(os.fsencode(temp_dir) + b"/bad\xe9.bin", "wb") as f:
+                f.write(b"\x00")
+        except OSError:
+            pytest.skip("this filesystem only takes UTF-8 names")
+        check = runner.invoke(app, ["check", "-v", str(temp_dir)])
+        assert check.exit_code == 0 and "bad\\udce9.bin" in check.stdout
+        query = runner.invoke(app, ["query", "--json", str(temp_dir)])
+        warning = json.loads(query.stdout)[0]["warnings"][0]
+        assert warning["paths"] == ["bad\udce9.bin"]

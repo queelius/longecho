@@ -6,11 +6,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import Enum
 from functools import cached_property
-from html.parser import HTMLParser
 from pathlib import Path
 from typing import Optional
-
-import yaml
 
 from .formats import (
     DURABLE_EXTENSIONS,
@@ -18,143 +15,45 @@ from .formats import (
     is_unrecognized,
     sidecar_base,
 )
+from .readme import Readme, is_readme_name, parse_readme
+from .schema import Collection, read_schema
+from .tree import SKIP_DIRECTORIES, StrPath, Tree, should_skip_directory
 
 __all__ = [
     "DURABLE_EXTENSIONS",
     "DURABLE_FORMAT_CATEGORIES",
+    "SKIP_DIRECTORIES",
     "ComplianceResult",
     "ComplianceWarning",
     "EchoSource",
     "Readme",
     "WarningKind",
+    "assess",
     "check_compliance",
     "detect_durable_formats",
     "find_readme",
     "find_warnings",
     "is_durable_format",
+    "is_source",
     "parse_readme",
     "should_skip_directory",
 ]
 
-# In lookup order: the first one present is the source's README.
-README_NAMES: tuple[str, ...] = ("README.md", "README.txt", "readme.md", "readme.txt")
+# The checksum list `seal` writes, and other tools write by the same name.
+SUMS_NAME = "SHA256SUMS"
 
 # Files that describe a directory or a code project rather than hold its
 # data. They never count toward compliance and are not listed as data.
+# READMEs, in any letter case, are handled by is_readme_name.
 EXCLUDE_PATTERNS: set[str] = {
-    *README_NAMES,
+    SUMS_NAME,
     "CLAUDE.md", "CHANGELOG.md",
     ".gitignore", ".gitattributes",
     "pyproject.toml", "setup.py", "setup.cfg",
     "requirements.txt",
 }
 
-# Directories that never hold a source's own data (dot-prefixed dirs are
-# always skipped via the startswith(".") check in should_skip_directory, so
-# only non-dot names need to be listed here).
-SKIP_DIRECTORIES: set[str] = {
-    "node_modules", "__pycache__",
-    "venv", "env",
-    "dist", "build",
-    "site-packages",
-}
-
-
-def should_skip_directory(name: str) -> bool:
-    """Check if a directory should be skipped during discovery."""
-    return name.startswith(".") or name in SKIP_DIRECTORIES or name.endswith(".egg-info")
-
-
 DEFAULT_FORMAT_SCAN_DEPTH: int = 2
-MAX_README_SUMMARY_LENGTH: int = 500
-
-
-@dataclass
-class Readme:
-    """A README parsed into its structured parts."""
-
-    frontmatter: Optional[dict]
-    title: Optional[str]
-    summary: Optional[str]
-
-
-def _split_frontmatter(content: str) -> tuple[Optional[dict], str]:
-    """Split YAML frontmatter from markdown content.
-
-    Returns (frontmatter dict or None, remaining body).
-    """
-    if not content.startswith("---"):
-        return None, content
-
-    lines = content.split("\n")
-    # Find closing ---
-    for i, line in enumerate(lines[1:], start=1):
-        if line.strip() == "---":
-            yaml_content = "\n".join(lines[1:i])
-            body = "\n".join(lines[i + 1 :])
-            try:
-                parsed = yaml.safe_load(yaml_content)
-                if isinstance(parsed, dict):
-                    return parsed, body
-                return None, body
-            except yaml.YAMLError:
-                return None, body
-
-    # No closing delimiter found
-    return None, content
-
-
-def parse_readme(readme_path: Path) -> Optional[Readme]:
-    """Parse a README into frontmatter, title, and summary. Returns None if unreadable."""
-    try:
-        content = readme_path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return None
-
-    import markdown
-
-    frontmatter, body = _split_frontmatter(content)
-    outline = _ReadmeOutline()
-    outline.feed(markdown.markdown(body, extensions=["fenced_code", "tables"]))
-    outline.close()
-
-    summary = outline.summary[:MAX_README_SUMMARY_LENGTH] if outline.summary else None
-    return Readme(frontmatter=frontmatter, title=outline.title, summary=summary)
-
-
-class _ReadmeOutline(HTMLParser):
-    """Collect the text of the first h1 and of the first paragraph that has text.
-
-    Working from rendered Markdown means comments, raw HTML blocks, badge-only
-    paragraphs, setext headings, and inline markup are all handled by the
-    parser rather than by line-by-line guesses.
-    """
-
-    def __init__(self) -> None:
-        super().__init__(convert_charrefs=True)
-        self.title: Optional[str] = None
-        self.summary: Optional[str] = None
-        self._open: Optional[str] = None
-        self._text: list[str] = []
-
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, Optional[str]]]) -> None:
-        if tag in ("h1", "p") and self._open is None:
-            self._open = tag
-            self._text = []
-
-    def handle_endtag(self, tag: str) -> None:
-        if tag != self._open:
-            return
-        text = " ".join("".join(self._text).split())
-        if text and tag == "h1" and self.title is None:
-            self.title = text
-        elif text and tag == "p" and self.summary is None:
-            self.summary = text
-        self._open = None
-
-    def handle_data(self, data: str) -> None:
-        if self._open:
-            self._text.append(data)
 
 
 @dataclass
@@ -181,6 +80,14 @@ class EchoSource:
         """Computed on first access, so a tree walk that never shows warnings
         never reads file contents."""
         return find_warnings(self.path, self.files, self.unscanned)
+
+    @cached_property
+    def collections(self) -> list[Collection]:
+        """What this source's ``schema.yaml`` describes, read on first access.
+
+        Empty when there is none, or when it is not in a shape we recognize.
+        """
+        return read_schema(self.path)
 
     def __str__(self) -> str:
         desc = self.description or "No description"
@@ -233,14 +140,8 @@ class ComplianceResult:
 
 def find_readme(path: Path) -> Optional[Path]:
     """Find README file at the root of a directory."""
-    for name in README_NAMES:
-        readme = path / name
-        try:
-            if readme.is_file():
-                return readme
-        except OSError:  # a link into a directory we may not search
-            continue
-    return None
+    listing = Tree().listing(path)
+    return Path(path) / listing.readme if listing and listing.readme else None
 
 
 @dataclass
@@ -252,85 +153,108 @@ class _Inventory:
     unscanned: list[Path]  # owned directories below max_depth, not looked into
 
 
-def _entry_kind(entry: os.DirEntry) -> Optional[str]:
-    """'file', 'dir', or None for anything unreadable (broken or looping links)."""
-    try:
-        if entry.is_file():
-            return "file"
-        if entry.is_dir():
-            return "dir"
-    except OSError:
-        pass
-    return None
+def _suffix(name: str) -> str:
+    return os.path.splitext(name)[1].lower()
 
 
-def _has_readme(entries: list[os.DirEntry]) -> bool:
-    return any(e.name in README_NAMES and _entry_kind(e) == "file" for e in entries)
+def _is_durable_data(name: str) -> bool:
+    """Whether a file name counts as data in a durable format."""
+    return (
+        _suffix(name) in DURABLE_EXTENSIONS
+        and not is_readme_name(name)
+        and name not in EXCLUDE_PATTERNS
+    )
 
 
-def _list_dir(path: Path) -> Optional[list[os.DirEntry]]:
-    try:
-        with os.scandir(path) as it:
-            return sorted(it, key=lambda e: e.name)
-    except OSError:
-        return None
+def _holds_data(name: str) -> bool:
+    """Whether a directory name is one to look in for a source's data."""
+    return name != "site" and not should_skip_directory(name)
 
 
-def _worth_reporting(path: Path) -> bool:
+def _has_durable_data(path: str, tree: Tree, depth: int) -> bool:
+    listing = tree.listing(path)
+    if listing is None:
+        return False
+    if any(_is_durable_data(name) for name in listing.files):
+        return True
+    return depth > 0 and any(
+        _has_durable_data(os.path.join(path, name), tree, depth - 1)
+        for name in listing.dirs
+        if _holds_data(name)
+    )
+
+
+def is_source(path: StrPath, tree: Optional[Tree] = None) -> bool:
+    """Whether a directory is a longecho source: a README, and durable data
+    within two levels. The same verdict as ``check_compliance``, without
+    reading the README or collecting anything.
+    """
+    tree = tree or Tree()
+    listing = tree.listing(path)
+    return (
+        listing is not None
+        and listing.readme is not None
+        and _has_durable_data(os.fspath(path), tree, DEFAULT_FORMAT_SCAN_DEPTH)
+    )
+
+
+def _worth_reporting(path: str, tree: Tree) -> bool:
     """Whether an unscanned directory may hide data this source owns."""
-    entries = _list_dir(path)
-    if entries is None:
+    listing = tree.listing(path)
+    if listing is None:
         return True  # unreadable, so certainly not inspected
-    visible = [e for e in entries if not e.name.startswith(".")]
-    return bool(visible) and not _has_readme(visible)
+    return bool(listing.files or listing.dirs) and not is_source(path, tree)
 
 
-def _take_inventory(path: Path, max_depth: int = DEFAULT_FORMAT_SCAN_DEPTH) -> _Inventory:
+def _take_inventory(
+    path: Path, tree: Tree, max_depth: int = DEFAULT_FORMAT_SCAN_DEPTH
+) -> _Inventory:
     """Walk ``path`` once, collecting durable suffixes and the source's own files.
 
     Durable suffixes count from nested sources too, so an archive whose data
     lives entirely in sub-sources is compliant. ``site/`` and tool directories
     (``SKIP_DIRECTORIES``) are not entered at all: a viewer or a dependency
-    folder is not the data. Ownership stops at nested sources. ``os.scandir``
-    supplies each entry's type without a separate stat, which keeps
-    ``query ~`` fast, and entries whose type cannot be read are skipped.
+    folder is not the data. Ownership stops at nested sources. A directory
+    that has a README but no durable data is not a source, so it stays with
+    this one, README included; otherwise its files would belong to nobody.
     """
-    inventory = _Inventory(durable=set(), owned=[], unscanned=[])
+    durable: set[str] = set()
+    owned_files: list[str] = []
+    unscanned: list[str] = []
 
-    def scan(dir_path: Path, depth: int, owned: bool) -> None:
-        entries = _list_dir(dir_path)
-        if entries is None:
+    def scan(folder: str, depth: int, owned: bool) -> None:
+        listing = tree.listing(folder)
+        if listing is None:
             return
-        if depth > 0 and _has_readme(entries):
+        if depth > 0 and owned and is_source(folder, tree):
             owned = False  # a nested source owns what is under it
-        for entry in entries:
-            if entry.name.startswith("."):
+        for name in listing.files:
+            if _is_durable_data(name):
+                durable.add(_suffix(name))
+            elif name in EXCLUDE_PATTERNS or (depth == 0 and is_readme_name(name)):
                 continue
-            kind = _entry_kind(entry)
-            if kind == "file":
-                if entry.name in EXCLUDE_PATTERNS:
-                    continue
-                suffix = os.path.splitext(entry.name)[1].lower()
-                if suffix in DURABLE_EXTENSIONS:
-                    inventory.durable.add(suffix)
-                if owned:
-                    inventory.owned.append(dir_path / entry.name)
-            elif kind == "dir":
-                if entry.name == "site" or should_skip_directory(entry.name):
-                    continue
-                child = dir_path / entry.name
-                if depth + 1 <= max_depth:
-                    scan(child, depth + 1, owned)
-                elif owned and _worth_reporting(child):
-                    inventory.unscanned.append(child)
+            if owned:
+                owned_files.append(os.path.join(folder, name))
+        for name in listing.dirs:
+            if not _holds_data(name):
+                continue
+            child = os.path.join(folder, name)
+            if depth < max_depth:
+                scan(child, depth + 1, owned)
+            elif owned and _worth_reporting(child, tree):
+                unscanned.append(child)
 
-    scan(path, 0, owned=True)
-    return inventory
+    scan(os.fspath(path), 0, owned=True)
+    return _Inventory(
+        durable=durable,
+        owned=[Path(p) for p in sorted(owned_files)],
+        unscanned=[Path(p) for p in unscanned],
+    )
 
 
 def detect_durable_formats(path: Path, max_depth: int = DEFAULT_FORMAT_SCAN_DEPTH) -> list[str]:
     """Detect durable file formats in a directory up to max_depth."""
-    return sorted(_take_inventory(path, max_depth).durable)
+    return sorted(_take_inventory(Path(path), Tree(), max_depth).durable)
 
 
 def _nonempty(path: Path) -> bool:
@@ -398,6 +322,12 @@ def is_durable_format(extension: str) -> bool:
     return ext in DURABLE_EXTENSIONS
 
 
+def _stated(frontmatter: dict, key: str) -> Optional[str]:
+    """A frontmatter value as text. YAML reads ``name: 2024`` as a number."""
+    value = frontmatter.get(key)
+    return None if value is None else str(value)
+
+
 def _parse_contents(frontmatter: dict) -> Optional[list[dict]]:
     """Parse the contents field from frontmatter into normalized dicts."""
     raw = frontmatter.get("contents")
@@ -419,17 +349,19 @@ def check_compliance(path: Path) -> ComplianceResult:
         return ComplianceResult(compliant=False, path=path, reason="Path does not exist")
     if not path.is_dir():
         return ComplianceResult(compliant=False, path=path, reason="Path is not a directory")
+    return assess(path, Tree())
 
-    readme_file = find_readme(path)
-    if not readme_file:
+
+def assess(path: Path, tree: Tree) -> ComplianceResult:
+    """``check_compliance`` for a resolved directory, reading through ``tree``."""
+    listing = tree.listing(path)
+    if listing is None or listing.readme is None:
         return ComplianceResult(
             compliant=False, path=path, reason="No README.md or README.txt found"
         )
 
-    inventory = _take_inventory(path)
-    durable = sorted(inventory.durable)
-
-    if not durable:
+    inventory = _take_inventory(path, tree)
+    if not inventory.durable:
         return ComplianceResult(
             compliant=False,
             path=path,
@@ -438,33 +370,30 @@ def check_compliance(path: Path) -> ComplianceResult:
             unscanned=inventory.unscanned,
         )
 
-    readme = parse_readme(readme_file)
+    readme_path = path / listing.readme
+    readme = parse_readme(readme_path)
+
+    frontmatter = (readme.frontmatter if readme else None) or {}
 
     # Name cascade: frontmatter name > # Heading > dirname
-    name = (readme.title if readme else None) or path.name
-    description = (readme.summary if readme else None) or ""
-    frontmatter = readme.frontmatter if readme else None
-    contents = None
+    name = _stated(frontmatter, "name") or (readme and readme.title) or path.name
+    # Description cascade: frontmatter description > first paragraph
+    description = _stated(frontmatter, "description") or (readme and readme.summary) or ""
 
-    if frontmatter:
-        name = frontmatter.get("name", name)
-        description = frontmatter.get("description", description)
-        contents = _parse_contents(frontmatter)
-
-    site_dir = path / "site"
-    has_site = site_dir.exists() and (site_dir / "index.html").exists()
-    site_path = site_dir if has_site else None
+    site_path = path / "site"
+    site = tree.listing(site_path) if "site" in listing.dirs else None
+    has_site = site is not None and "index.html" in site.files
 
     source = EchoSource(
         path=path,
-        readme_path=readme_file,
+        readme_path=readme_path,
         name=name,
         description=description,
-        durable_formats=durable,
+        durable_formats=sorted(inventory.durable),
         has_site=has_site,
-        site_path=site_path,
-        frontmatter=frontmatter,
-        contents=contents,
+        site_path=site_path if has_site else None,
+        frontmatter=frontmatter or None,
+        contents=_parse_contents(frontmatter),
         files=inventory.owned,
         unscanned=inventory.unscanned,
     )

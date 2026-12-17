@@ -41,7 +41,7 @@ Read across, the table is one rule: for each kind of reader, keep at least one c
 
 A directory is **longecho-compliant** if it has:
 
-1. A `README.md` or `README.txt` at the root explaining what the data is
+1. A `README.md` or `README.txt` at the root explaining what the data is (any letter case, so `Readme.md` counts)
 2. Data stored in durable formats, within two levels of that README (files in `site/` or in tool folders such as `node_modules` do not count)
 
 That's it. No special files, no schema, no version numbers.
@@ -124,6 +124,10 @@ Any valid YAML can go in frontmatter. The tool preserves it, displays it in gene
 
 These aren't privileged; they're just commonly useful. Include whatever you think a future reader would find helpful. longecho parses what it recognizes; a human or LLM reads everything.
 
+### A Data Dictionary (Optional)
+
+A folder may also hold a `schema.yaml` that describes its records: each top-level key is a collection, with its `record_count`, a `description`, and its fields. This is the shape [arkiv](https://github.com/queelius/arkiv) writes. When one is present, `check --verbose`, `query --json`, and the generated site show it. longecho reads it loosely. It never requires one, never validates one, and ignores a file in any other shape.
+
 ---
 
 ## Nesting
@@ -148,6 +152,8 @@ my-archive/
 
 Every directory is self-describing. If the archive gets fragmented, each piece still explains itself.
 
+A folder with a README but no file in a durable format is not a source. Its files stay with the source above it, so they are listed there, and `check` warns there about any it cannot vouch for.
+
 ### The `contents` Field
 
 The `contents` field in frontmatter lists what's in a directory. It serves two purposes: it tells humans and LLMs what's here, and it controls how `longecho build` curates sub-sources.
@@ -165,9 +171,9 @@ Entries always use the explicit `path:` form. Additional fields like `descriptio
 When `contents` is present, `longecho build` uses it as follows:
 
 - **Directory entries** (`conversations/`, `bookmarks/`) control **curation** and **ordering** of sub-sources. Only listed directories become navigable sub-sources in the build output, and they appear in the order listed.
-- **File entries** (`ctk.db`) are **informational metadata**: they describe what's in the directory for humans and LLMs who read the README, but do not affect build structure. They are preserved in the frontmatter (where any reader can see them), but longecho does not surface them separately in the generated site.
+- **File entries** (`ctk.db`) are a **guide** for the reader. The generated site lists them first, under "What is here", with their descriptions and a link to each. They do not affect build structure.
 
-When `contents` names no directory (it is absent, empty, or lists only files), the tool auto-discovers all longecho-compliant subdirectories in alphabetical order. Either way, the files the directory owns (within two levels, outside nested sources) appear in the site's "Data Files" list.
+When `contents` names no directory (it is absent, empty, or lists only files), the tool finds sub-sources by itself: the nearest longecho source on each path down, however deep, in path order. A folder without a README of its own (a `data/` folder holding `data/records/`, say) does not hide the sources inside it. Either way, every file the directory owns (within two levels, outside nested sources) appears in the site's file list, grouped by folder.
 
 Each sub-source is always self-describing. The parent's `contents` field controls which children appear and in what order, but never overrides a child's own name or description.
 
@@ -205,7 +211,7 @@ The pattern is fractal: a parent SFA links to its children's sites. `longecho bu
 
 `longecho build` generates a self-contained `site/index.html`: a single-file application with all content, CSS, and JavaScript inlined, and no external dependencies. Single-file is recommended for all `site/` generators (maximum durability), but not required.
 
-The SFA inlines all README content and metadata as JSON, with client-side JavaScript for navigation between views and search across sources. Actual data files (`.db`, `.json`, `.jsonl`, etc.) are linked by relative path, so the browser can open or download them directly as long as the archive stays together. Images, audio, and video the browser can play are previewed inline, with the browser's own elements: no decoders, no generated thumbnails. Because everything is inlined or relative, the file works from `file://` with no server.
+The SFA inlines all README content and metadata as JSON, with client-side JavaScript for navigation between views and search across sources. Actual data files (`.db`, `.json`, `.jsonl`, etc.) are linked by relative path, so the browser can open or download them directly as long as the archive stays together. Links inside each README are rewritten to work from the page, so a README's link to `text/index.md` still reaches that file. Images, audio, and video the browser can play are previewed inline, with the browser's own elements: no decoders, no generated thumbnails. Because everything is inlined or relative, the file works from `file://` with no server.
 
 ### Self-Describing Output
 
@@ -225,6 +231,24 @@ contents:
 Generated by longecho from 2 source(s): conversations, bookmarks.
 Open index.html in any browser to explore.
 ```
+
+---
+
+## Checksums
+
+`longecho seal` writes a `SHA256SUMS` file: one SHA-256 checksum for every file under the folder. Later, `longecho verify` reads each file again and reports any that changed or went missing. The file is in the format `sha256sum` writes, so any Linux machine can check it with no longecho installed. On a Mac, `shasum -a 256 -c SHA256SUMS` does the same, except for file names that hold a newline or a backslash.
+
+```bash
+longecho seal ~/archive                    # write SHA256SUMS
+longecho verify ~/archive                  # check every SHA256SUMS in the tree
+cd ~/archive && sha256sum -c SHA256SUMS    # the same check, without longecho
+```
+
+Seals nest. A folder that has its own `SHA256SUMS` appears in its parent's list as that one file, so checking the parent and then the child covers everything. When a tool rewrites one folder, only one line of the parent goes out of date.
+
+Sealing again adds new files. If a listed file has changed or disappeared, `seal` writes nothing and names the files. Pass `--update` only if you made those changes yourself; if you did not, restore the files from a backup first. A `SHA256SUMS` that another tool keeps is left alone unless you pass `--force`, because that tool may rely on its own list. A tool claims the file by listing it in its README's `contents` and signing the README with its `generator`, as llm-memex does.
+
+Checksums are separate from compliance. `check` asks whether a stranger could read the archive. `verify` asks whether it is still the same bytes.
 
 ---
 
@@ -252,7 +276,7 @@ Every command is a tree walk over the archive structure, with different filters 
 
 ```bash
 longecho check ~/my-data/              # Is this compliant?
-longecho check ~/my-data/ --verbose    # Show README, formats, frontmatter, warned files
+longecho check ~/my-data/ -v           # Show README, formats, frontmatter, warned files
 
 longecho query ~/                      # Find sources across the tree
 longecho query ~/ --search "bookmarks" # Search README text
@@ -261,6 +285,9 @@ longecho query ~/ --json               # Output as JSON
 
 longecho build ~/my-archive/           # Generate single-file static site
 longecho build ~/my-archive/ --open    # Open in browser after build
+
+longecho seal ~/my-archive/            # Write SHA256SUMS
+longecho verify ~/my-archive/          # Has anything changed or gone missing?
 
 longecho spec                          # Print specification summary
 longecho formats                       # Durable formats: who opens each, and why
@@ -276,7 +303,7 @@ Tools that produce longecho-compliant data. Each is self-contained, works withou
 | Tool | What it manages |
 |------|-----------------|
 | [arkiv](https://github.com/queelius/arkiv) | Universal personal data format (JSONL to SQL); its directory exports are compliant by construction |
-| [llm-memex](https://github.com/queelius/llm-memex) | Conversation knowledge base |
+| [llm-memex](https://github.com/queelius/llm-memex) | Conversation knowledge base; `export --format longecho` writes a whole archive folder with its own README, text copies, viewer, and `SHA256SUMS` |
 | [chartfold](https://github.com/queelius/chartfold) | Personal health data |
 | [repoindex](https://github.com/queelius/repoindex) | Git repo metadata |
 | [jot](https://github.com/queelius/jot) | Plaintext journal/notes |
@@ -295,7 +322,7 @@ pip install -e ".[dev]"
 pytest tests/ -v
 pytest tests/ --cov=src/longecho --cov-report=term-missing
 mypy src/longecho/
-ruff check src/longecho/
+ruff check src/ tests/
 ```
 
 ---

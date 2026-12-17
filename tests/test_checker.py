@@ -31,7 +31,7 @@ class TestDurableFormatCategories:
         all_from_categories = {
             ext for exts in DURABLE_FORMAT_CATEGORIES.values() for ext in exts
         }
-        assert DURABLE_EXTENSIONS == all_from_categories
+        assert all_from_categories == DURABLE_EXTENSIONS
 
 
 class TestFindReadme:

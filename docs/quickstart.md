@@ -54,6 +54,22 @@ xdg-open ~/some/dir/site/index.html   # or just double-click it
 
 It works from `file://` with no server and no external dependencies. All content, styles, and navigation are inlined into the one file, so it keeps working even if it is copied to a thumb drive or read fifty years from now.
 
+## Seal it
+
+Once the archive holds what you want to keep, record a checksum for every file in it:
+
+```bash
+longecho seal ~/some/dir
+```
+
+This writes `SHA256SUMS` at the top of the directory. Months or years later, check that nothing has rotted or gone missing:
+
+```bash
+longecho verify ~/some/dir
+```
+
+You do not need longecho for that check. From inside the directory, `sha256sum -c SHA256SUMS` does the same on Linux, and `shasum -a 256 -c SHA256SUMS` on a Mac. When you add files, run `seal` again. If you change or remove a file on purpose, `seal` will name it and ask for `--update`, so that damage is never recorded as the new truth.
+
 ## Search across an archive
 
 To find sources across a whole tree, use `query` with a search term.

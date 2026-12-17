@@ -119,6 +119,8 @@ Today `_is_foreign_site` returns "not foreign" when the output has no README or 
 
 ## Phase C: Durability features (after arkiv settles the schema.yaml shape)
 
+> **2026-12-17:** C1 and C4 are done, and the four deferred items under C5 are fixed, in the design `../specs/2026-12-17-archive-of-archives-design.md`. C4 shipped as `seal`/`verify` writing `SHA256SUMS` rather than `fixity init`/`check` writing `FIXITY.sha256`; the spec says why.
+
 ### Task C1: Show `schema.yaml` when present (revives `docs/ideas/schema-yaml-awareness.md`)
 
 **Blocked on:** arkiv publishing the normative `schema.yaml` shape (handoff task 2).

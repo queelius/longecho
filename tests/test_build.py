@@ -1085,3 +1085,159 @@ class TestForeignSiteProtection:
         result = build_site(echo_compliant_dir, output=empty_out)
         assert result.success is True
         assert (empty_out / "index.html").exists()
+
+
+def site_data(output_path):
+    """The JSON the page was given."""
+    html = (output_path / "index.html").read_text()
+    start = html.index("var ROOT = ") + len("var ROOT = ")
+    return json.JSONDecoder().raw_decode(html[start:])[0]
+
+
+class TestGuide:
+    """File entries in contents are the producer's guide, shown first."""
+
+    def _build(self, temp_dir, contents):
+        (temp_dir / "README.md").write_text(
+            "---\n" + json.dumps({"contents": contents}) + "\n---\n# T\n\nT."
+        )
+        result = build_site(temp_dir)
+        assert result.success
+        return site_data(result.output_path)
+
+    def test_links_and_descriptions_in_order(self, temp_dir):
+        (temp_dir / "text").mkdir()
+        (temp_dir / "text" / "index.md").write_text("# I")
+        (temp_dir / "a b.json").write_text("{}")
+        data = self._build(temp_dir, [
+            {"path": "text/index.md", "description": "Start here"},
+            {"path": "a b.json"},
+        ])
+        assert data["guide"] == [
+            {"name": "text/index.md", "path": "../text/index.md", "description": "Start here"},
+            {"name": "a b.json", "path": "../a%20b.json", "description": ""},
+        ]
+
+    def test_leaves_out_what_is_shown_elsewhere_or_not_there(self, temp_dir):
+        outside = temp_dir.parent / f"{temp_dir.name}-outside.txt"
+        outside.write_text("x")
+        try:
+            child = temp_dir / "child"
+            child.mkdir()
+            (child / "README.md").write_text("# C\n\nC.")
+            (child / "a.json").write_text("{}")
+            (temp_dir / "plain").mkdir()
+            data = self._build(temp_dir, [
+                {"path": "child"}, {"path": "missing.txt"}, {"path": "."},
+                {"path": f"../{outside.name}"}, {"path": 3}, {"path": "nul\0"},
+                {"path": "site/index.html"}, {"path": "plain", "description": 7},
+            ])
+        finally:
+            outside.unlink()
+        assert [(g["name"], g["description"]) for g in data["guide"]] == [("plain", "7")]
+        assert [c["name"] for c in data["children"]] == ["C"]
+
+
+class TestReadmeInThePage:
+    def _html(self, temp_dir, readme, **build):
+        (temp_dir / "README.md").write_text(readme)
+        (temp_dir / "a.json").write_text("{}")
+        return site_data(build_site(temp_dir, **build).output_path)["readme_html"]
+
+    def test_frontmatter_is_not_printed_as_text(self, temp_dir):
+        html = self._html(temp_dir, "---\nname: X\nsecret_key: v\n---\n# T\n\nBody.")
+        assert "secret_key" not in html and "<p>Body.</p>" in html
+
+    def test_relative_links_work_from_the_page(self, temp_dir):
+        (temp_dir / "two words.md").write_text("x")
+        html = self._html(
+            temp_dir, "# T\n\n[a](a.json) [b](<two words.md#part>) ![i](two%20words.md?v=1)"
+        )
+        assert 'href="../a.json"' in html
+        assert 'href="../two%20words.md#part"' in html
+        assert 'src="../two%20words.md?v=1"' in html
+
+    def test_other_links_are_left_alone(self, temp_dir):
+        html = self._html(
+            temp_dir, "# T\n\n[w](https://example.com/a.json) [f](#part) [m](missing.md)"
+        )
+        for url in ("https://example.com/a.json", "#part", "missing.md"):
+            assert f'href="{url}"' in html
+
+    def test_a_childs_links_start_from_the_child(self, temp_dir):
+        child = temp_dir / "child"
+        child.mkdir()
+        (child / "README.md").write_text("# C\n\n[x](x.json)")
+        (child / "x.json").write_text("{}")
+        (temp_dir / "README.md").write_text("# T\n\nT.")
+        data = site_data(build_site(temp_dir).output_path)
+        assert 'href="../child/x.json"' in data["children"][0]["readme_html"]
+
+
+class TestUnusualNames:
+    def test_a_number_as_a_name(self, temp_dir):
+        """YAML reads `name: 2024` as a number."""
+        year = temp_dir / "y"
+        year.mkdir()
+        (year / "README.md").write_text("---\nname: 2024\ndescription: 7\n---\n")
+        (year / "a.json").write_text("{}")
+        (temp_dir / "README.md").write_text("# T\n\nT.")
+        result = build_site(temp_dir)
+        assert result.success
+        child = site_data(result.output_path)["children"][0]
+        assert (child["name"], child["description"]) == ("2024", "7")
+        assert "2024" in (result.output_path / "README.md").read_text()
+
+    def test_a_file_name_that_is_not_utf8(self, temp_dir):
+        import os
+
+        (temp_dir / "README.md").write_text("# T\n\nT.")
+        try:
+            with open(os.fsencode(temp_dir) + b"/caf\xe9.json", "w") as f:
+                f.write("{}")
+        except OSError:
+            pytest.skip("this filesystem only takes UTF-8 names")
+        data = site_data(build_site(temp_dir).output_path)
+        assert data["data_files"][0]["path"] == "../caf%E9.json"
+
+
+class TestSiteFiles:
+    def test_a_link_in_the_site_is_replaced_not_written_through(self, temp_dir):
+        (temp_dir / "README.md").write_text("# T\n\nT.")
+        (temp_dir / "keep.md").write_text("precious")
+        site = temp_dir / "site"
+        site.mkdir()
+        (site / "README.md").write_text("---\ngenerator: longecho build v0\n---\n")
+        (site / "index.html").symlink_to(temp_dir / "keep.md")
+        assert build_site(temp_dir).success
+        assert (temp_dir / "keep.md").read_text() == "precious"
+        assert not (site / "index.html").is_symlink()
+        assert not list(site.glob(".*.tmp"))
+
+    def test_a_folder_name_that_is_not_utf8(self, temp_dir):
+        import os
+
+        (temp_dir / "README.md").write_text("# T\n\nT.")
+        folder = os.fsencode(temp_dir) + b"/caf\xe9"
+        try:
+            os.mkdir(folder)
+        except OSError:
+            pytest.skip("this filesystem only takes UTF-8 names")
+        with open(folder + b"/README.md", "w") as f:
+            f.write("no heading here\n")
+        with open(folder + b"/a.json", "w") as f:
+            f.write("{}")
+        result = build_site(temp_dir)
+        assert result.success
+        assert "caf\\udce9" in (result.output_path / "README.md").read_text()
+
+
+class TestChildLocation:
+    def test_same_named_children_can_be_told_apart(self, temp_dir):
+        (temp_dir / "README.md").write_text("# T\n\nT.")
+        for folder in ("one", "two"):
+            (temp_dir / folder).mkdir()
+            (temp_dir / folder / "README.md").write_text("# Archive\n\nA.")
+            (temp_dir / folder / "a.json").write_text("{}")
+        data = site_data(build_site(temp_dir).output_path)
+        assert [c["location"] for c in data["children"]] == ["one", "two"]

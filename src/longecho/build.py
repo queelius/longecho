@@ -2,27 +2,23 @@
 
 import json
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime
 from html import escape
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Optional
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 from jinja2 import Environment, PackageLoader, select_autoescape
 
 from . import __version__
-from .checker import (
-    EchoSource,
-    check_compliance,
-    parse_readme,
-    should_skip_directory,
-)
+from .checker import EchoSource, check_compliance
+from .discovery import LONGECHO_GENERATOR, discover_sub_sources, is_longecho_site
 from .formats import format_for, is_unrecognized, preview_kind, sidecar_base
-
-# The prefix of the generator stamp longecho writes into each site README.
-LONGECHO_GENERATOR = "longecho build"
+from .readme import MARKDOWN_EXTENSIONS, generator_of, read_text, split_frontmatter
+from .tree import Tree
 
 # Reported in place of a generator name when a site/ carries no stamp.
 UNKNOWN_GENERATOR = "an unknown tool (no longecho generator stamp)"
@@ -89,9 +85,10 @@ class _Sanitizer(HTMLParser):
     like ``jav&#97;script:`` is checked as the ``javascript:`` it really is.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, resolve: Callable[[str], str] = str) -> None:
         super().__init__(convert_charrefs=True)
         self.out: list[str] = []
+        self._resolve = resolve  # rewrites each safe URL before it is written
         self._dropping = 0
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, Optional[str]]]) -> None:
@@ -104,8 +101,10 @@ class _Sanitizer(HTMLParser):
         for name, value in attrs:
             if name not in _ALLOWED_TAGS[tag] or value is None:
                 continue
-            if name in _URL_ATTRS and not _safe_url(value):
-                continue
+            if name in _URL_ATTRS:
+                if not _safe_url(value):
+                    continue
+                value = self._resolve(value)
             kept.append(f' {name}="{escape(value, quote=True)}"')
         self.out.append(f"<{tag}{''.join(kept)}>")
 
@@ -126,20 +125,20 @@ class _Sanitizer(HTMLParser):
             self.out.append(escape(data, quote=False))
 
 
-def _sanitize_html(html: str) -> str:
+def _sanitize_html(html: str, resolve: Callable[[str], str] = str) -> str:
     """Keep the formatting of rendered Markdown, drop anything that can run."""
-    sanitizer = _Sanitizer()
+    sanitizer = _Sanitizer(resolve)
     sanitizer.feed(html)
     sanitizer.close()
     return "".join(sanitizer.out)
 
 
-def markdown_to_html(content: str) -> str:
-    """Convert markdown to sanitized HTML."""
+def markdown_to_html(content: str, resolve: Callable[[str], str] = str) -> str:
+    """Convert markdown to sanitized HTML, passing each URL through ``resolve``."""
     import markdown
 
-    html: str = markdown.markdown(content, extensions=["fenced_code", "tables"])
-    return _sanitize_html(html)
+    html: str = markdown.markdown(content, extensions=list(MARKDOWN_EXTENSIONS))
+    return _sanitize_html(html, resolve)
 
 
 def _link(target: Path, output_path: Path, root: Path) -> str:
@@ -155,10 +154,31 @@ def _link(target: Path, output_path: Path, root: Path) -> str:
     root = root.resolve()
     if output_path.resolve().is_relative_to(root) and target.resolve().is_relative_to(root):
         try:
-            return quote(Path(os.path.relpath(target, output_path)).as_posix())
+            relative = Path(os.path.relpath(target, output_path)).as_posix()
+            return quote(os.fsencode(relative))  # bytes, since a name may not be UTF-8
         except ValueError:  # different drives on Windows
             pass
     return target.resolve().as_uri()
+
+
+def _readme_url(url: str, folder: Path, output_path: Path, root: Path) -> str:
+    """A URL from ``folder``'s README, as the page must write it.
+
+    A README links relative to its own folder, but the page lives somewhere
+    else. Only links that reach a real file are rewritten; web addresses,
+    fragments, and broken links are left as they are.
+    """
+    parts = urlsplit(url)
+    if parts.scheme or parts.netloc or not parts.path:
+        return url
+    target = folder / unquote(parts.path)
+    try:
+        if not target.exists():
+            return url
+    except (OSError, ValueError):
+        return url
+    suffix = f"?{parts.query}" if parts.query else ""
+    return _link(target, output_path, root) + suffix + (f"#{parts.fragment}" if parts.fragment else "")
 
 
 def _get_data_files(
@@ -202,98 +222,45 @@ def _is_foreign_site(output_path: Path) -> tuple[bool, str]:
     """
     if output_path.is_dir() and not any(output_path.iterdir()):
         return False, ""
-    generator = _site_generator(output_path)
+    generator = generator_of(output_path)
     if not generator:
         return True, UNKNOWN_GENERATOR
-    return not generator.startswith(LONGECHO_GENERATOR), generator
+    return not is_longecho_site(output_path), generator
 
 
-def _site_generator(path: Path) -> Optional[str]:
-    """The ``generator`` stamp in ``path/README.md`` frontmatter, if any."""
-    readme_path = path / "README.md"
-    readme = parse_readme(readme_path) if _is_file(readme_path) else None
-    generator = (readme.frontmatter or {}).get("generator") if readme else None
-    return str(generator) if generator else None
+def _relative_name(path: Path, base: Path) -> str:
+    """How a reader standing in ``base`` would name ``path``."""
+    return path.relative_to(base).as_posix() if path.is_relative_to(base) else str(path)
 
 
-def _is_longecho_site(path: Path) -> bool:
-    """A directory longecho build wrote: a view of the archive, not part of it."""
-    generator = _site_generator(path)
-    return generator is not None and generator.startswith(LONGECHO_GENERATOR)
+def _get_guide(
+    source: EchoSource, children: list[EchoSource], output_path: Path, root: Path
+) -> list[dict]:
+    """The entries of ``contents``, in order, as links with their descriptions.
 
-
-def _is_dir(path: Path) -> bool:
-    """``Path.is_dir`` that answers False for targets it may not inspect."""
-    try:
-        return path.is_dir()
-    except OSError:
-        return False
-
-
-def _is_file(path: Path) -> bool:
-    """``Path.is_file`` that answers False for targets it may not inspect."""
-    try:
-        return path.is_file()
-    except OSError:
-        return False
-
-
-def _named_directories(source: EchoSource) -> list[Path]:
-    """Every directory that ``contents`` names, resolved, in the order listed.
-
-    File entries (informational) and paths that do not resolve, such as a
-    symlink loop, are left out. Directories outside the source are kept here
-    so that naming one still makes the list curated; the caller skips them.
+    This is the producer's own guide to the folder. Children are left out
+    because they appear as sources, under their own names; so is the page
+    being written, and anything missing or outside the source.
     """
-    named = []
+    shown = {child.path for child in children} | {output_path, output_path / "index.html"}
+    guide = []
     for entry in source.contents or []:
-        entry_path = entry.get("path")
-        if not isinstance(entry_path, str):
+        name, description = entry.get("path"), entry.get("description")
+        if not isinstance(name, str):
             continue
         try:
-            sub_path = (source.path / entry_path).resolve()
-        except (OSError, RuntimeError):  # RuntimeError: symlink loop before 3.13
+            target = (source.path / name).resolve()
+            present = target.exists()
+        except (OSError, RuntimeError, ValueError):  # a symlink loop, a NUL
             continue
-        if _is_dir(sub_path):
-            named.append(sub_path)
-    return named
-
-
-def _discovered_directories(source: EchoSource) -> list[Path]:
-    """Every subdirectory that may hold a sub-source, alphabetically."""
-    try:
-        items = sorted(source.path.iterdir())
-    except OSError:
-        return []
-    return [
-        item for item in items
-        if item.name != "site"
-        and not should_skip_directory(item.name)
-        and _is_dir(item)
-        and not _is_longecho_site(item)  # an earlier build --output
-    ]
-
-
-def discover_sub_sources(source: EchoSource) -> list[EchoSource]:
-    """The compliant sub-sources of ``source``, in display order.
-
-    Directory entries in ``contents`` curate and order them; entries outside
-    the source are skipped (no path traversal). File entries are
-    informational, so a ``contents`` that names no directory leaves discovery
-    automatic: every subdirectory, alphabetically. A source is never its own
-    sub-source, whether through ``path: .`` or a symlink to itself.
-    """
-    named = _named_directories(source)
-    if named:
-        candidates = [p for p in named if p.is_relative_to(source.path)]
-    else:
-        candidates = _discovered_directories(source)
-    sources: list[EchoSource] = []
-    for candidate in candidates:
-        result = check_compliance(candidate)
-        if result.compliant and result.source and result.source.path != source.path:
-            sources.append(result.source)
-    return sources
+        if not present or target in shown or source.path not in target.parents:
+            continue
+        guide.append({
+            "name": name,
+            "path": _link(target, output_path, root),
+            "description": "" if description is None else str(description),
+        })
+    return guide
 
 
 _JSON_SCALARS = (str, int, float, bool, type(None))
@@ -333,49 +300,44 @@ def _source_to_json(
     source: EchoSource,
     output_path: Path,
     root: Optional[Path] = None,
-    ancestors: frozenset[Path] = frozenset(),
+    ancestors: tuple[Path, ...] = (),
+    tree: Optional[Tree] = None,
 ) -> dict:
     """Convert an EchoSource to a JSON-serializable dict for the SFA, recursively.
 
     A child that is one of its own ancestors (a symlink pointing back up the
     tree) is left out, so every path through the tree ends.
     """
-    readme_html = ""
-    try:
-        content = source.readme_path.read_text(encoding="utf-8")
-        readme_html = markdown_to_html(content)
-    except (OSError, UnicodeDecodeError):
-        pass
-
-    frontmatter: dict = make_json_safe(source.frontmatter or {})  # type: ignore[assignment]
-
-    # Recursively discover and convert children
-    lineage = ancestors | {source.path}
-    child_sources = [c for c in discover_sub_sources(source) if c.path not in lineage]
+    tree = tree or Tree()
     root = root or source.path
-    children = [_source_to_json(c, output_path, root, lineage) for c in child_sources]
+    lineage = (*ancestors, source.path)
+    children = [c for c in discover_sub_sources(source, tree) if c.path not in lineage]
 
-    # Compute relative path to source's site/index.html if it exists.
-    # Skip self-references: the root source's site IS the output we're
-    # generating right now, so linking to it would point at the current page.
+    # The frontmatter is shown as metadata, so only the body is rendered.
+    _, readme_body = split_frontmatter(read_text(source.readme_path) or "")
+
+    # Link to the source's own site/index.html if it has one. The root
+    # source's site is the page being written, so it never links to itself.
     site_url = None
-    if source.has_site and source.site_path:
-        try:
-            is_self_ref = source.site_path.resolve() == output_path.resolve()
-        except OSError:
-            is_self_ref = False
-        if not is_self_ref:
-            site_url = _link(source.site_path / "index.html", output_path, root)
+    if source.site_path and source.site_path.resolve() != output_path.resolve():
+        site_url = _link(source.site_path / "index.html", output_path, root)
 
     return {
         "name": source.name,
+        "location": _relative_name(source.path, ancestors[-1]) if ancestors else "",
         "description": source.description,
         "durable_formats": source.durable_formats,
-        "frontmatter": frontmatter,
-        "readme_html": readme_html,
+        "frontmatter": make_json_safe(source.frontmatter or {}),
+        "readme_html": markdown_to_html(
+            readme_body, lambda url: _readme_url(url, source.path, output_path, root)
+        ),
+        "guide": _get_guide(source, children, output_path.resolve(), root),
+        "collections": [c.to_json() for c in source.collections],
         "data_files": _get_data_files(source, output_path, root),
         "site_url": site_url,
-        "children": children,
+        "children": [
+            _source_to_json(c, output_path, root, lineage, tree) for c in children
+        ],
     }
 
 
@@ -402,8 +364,24 @@ def _generate_site_readme(
     fm_yaml = yaml.dump(frontmatter, default_flow_style=False, sort_keys=False)
 
     content = f"---\n{fm_yaml}---\n\nGenerated by longecho from {len(sources)} source(s): {source_names}.\nOpen index.html in any browser to explore.\n"
-    readme_path = output_path / "README.md"
-    readme_path.write_text(content, encoding="utf-8")
+    _write_page(output_path / "README.md", content)
+
+
+def _write_page(path: Path, text: str) -> None:
+    """Write one file of the site, replacing what is there in one step.
+
+    The old file is replaced, never written through: if it was a link to a
+    file in the archive, that file is left as it was. Characters from names
+    that are not UTF-8 are written as escapes.
+    """
+    temporary = path.with_name(f".{path.name}.tmp")
+    temporary.unlink(missing_ok=True)
+    try:
+        with open(temporary, "x", encoding="utf-8", errors="backslashreplace") as f:
+            f.write(text)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def _count_sources(data: list[dict]) -> int:
@@ -491,8 +469,7 @@ def build_site(
         generated_at=datetime.now().strftime("%Y-%m-%d %H:%M"),
     )
 
-    index_path = output_path / "index.html"
-    index_path.write_text(html, encoding="utf-8")
+    _write_page(output_path / "index.html", html)
 
     _generate_site_readme(root_source.name, top_level_children, output_path)
 

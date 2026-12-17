@@ -9,7 +9,7 @@ longecho is not an orchestrator: it never invokes or manages those tools. It doe
 These repositories carry the `longecho-ecosystem` GitHub topic. Each is independent, lives in its own repository, and produces longecho-compliant exports.
 
 - [arkiv](https://github.com/queelius/arkiv): universal personal data format (JSONL in, SQL out). Its directory exports are longecho-compliant by construction, and the memex tools below write their exports through it.
-- [llm-memex](https://github.com/queelius/llm-memex): conversation knowledge base across AI providers.
+- [llm-memex](https://github.com/queelius/llm-memex): conversation knowledge base across AI providers. Its `export --format longecho` writes a whole archive folder: a README for a reader with no context, the SQLite database, the arkiv records, every conversation as Markdown, an offline viewer, and a `SHA256SUMS` that `longecho verify` checks like any other.
 - [repoindex](https://github.com/queelius/repoindex): filesystem git catalog with project metadata.
 - [chartfold](https://github.com/queelius/chartfold): personal health data consolidated from multiple record systems into SQLite.
 - [jot](https://github.com/queelius/jot): plaintext journal, notes, and tasks.
@@ -33,6 +33,8 @@ Markdown sources (Hugo, Obsidian, plain note folders) are compliant with no extr
 ## Fractal sites
 
 The generated sites compose. A parent archive's site links out to each child's site, so an archive of archives stays navigable at every level. You can run `build` at the top and reach every interface below it without leaving the page.
+
+Checksums compose the same way. A tool's export can carry its own `SHA256SUMS`; `longecho seal` at the top lists that file as one line, so one `longecho verify` covers the whole tree and leaves each tool's list as the tool wrote it.
 
 ## Read further
 

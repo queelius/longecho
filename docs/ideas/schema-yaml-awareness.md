@@ -1,6 +1,6 @@
 # schema.yaml as a recognized self-description convention
 
-**Status:** Planned, blocked on arkiv. Not implemented.
+**Status:** Implemented in 0.7.0 (unreleased as of 2026-12-17): `src/longecho/schema.py`. Shown in `check --verbose`, `query --json`, and the site. Search does not look inside it yet. The rest of this note is the original proposal.
 **Origin:** April 2026 conversation about how arkiv and longecho compose.
 
 **Update 2026-10-19:** the "second producer" trigger below has fired: six memex exporters now write `schema.yaml`. But they use two incompatible shapes (collection-keyed, and kind-keyed with `scheme`/`counts`/`kinds`), which is reason 3 below happening for real. arkiv will make one shape normative first; longecho then implements loose, display-only support. See `arkiv-boundary.md` and plan task C1 in `docs/superpowers/plans/2026-10-19-longecho-revival.md`.

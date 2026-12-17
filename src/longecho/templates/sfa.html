@@ -81,14 +81,14 @@
             transition: border-color 0.2s, box-shadow 0.2s;
         }
 
-        .source-card:hover {
+        .source-card:hover, .source-card:focus-visible {
             border-color: var(--link);
             box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
         }
 
         .source-name { font-weight: 600; font-size: 1.1rem; margin-bottom: 0.25rem; }
         .source-desc { color: var(--muted); font-size: 0.95rem; }
-        .source-meta { display: flex; gap: 1rem; margin-top: 0.5rem; font-size: 0.85rem; color: var(--muted); }
+        .source-meta { display: flex; flex-wrap: wrap; gap: 0 1rem; margin-top: 0.5rem; font-size: 0.85rem; color: var(--muted); }
 
         .detail-section { margin-top: 1.5rem; }
 
@@ -102,7 +102,7 @@
 
         .metadata-row { display: flex; margin-bottom: 0.25rem; }
         .metadata-label { font-weight: 500; width: 120px; flex-shrink: 0; }
-        .metadata-value { color: var(--muted); }
+        .metadata-value { color: var(--muted); overflow-wrap: anywhere; min-width: 0; }
 
         .site-link {
             display: inline-block;
@@ -116,13 +116,13 @@
         }
         .site-link:hover { opacity: 0.85; }
 
-        .children-section { margin-top: 2rem; }
-        .children-section h3 { margin-bottom: 0.75rem; }
-
         .readme-content h1,
         .readme-content h2,
         .readme-content h3 { margin-top: 1.5rem; margin-bottom: 0.5rem; }
-        .readme-content p { margin-bottom: 1rem; }
+        .readme-content p, .readme-content pre { margin-bottom: 1rem; }
+        .readme-content ul, .readme-content ol { margin-bottom: 1rem; padding-left: 1.5rem; }
+        .readme-content a { color: var(--link); }
+        .readme-content img { max-width: 100%; }
         .readme-content pre {
             background: var(--code-bg);
             padding: 1rem;
@@ -144,8 +144,26 @@
         }
         .readme-content th { background: var(--card-bg); }
 
-        .data-files { margin-top: 1.5rem; }
-        .data-files h3 { margin-bottom: 0.75rem; }
+        .section { margin-top: 2rem; }
+        .section h3 { margin-bottom: 0.75rem; }
+        .readme-content + .section, .section + .readme-content { margin-top: 1.5rem; }
+        .guide-desc { color: var(--muted); }
+
+        details.folder { border-bottom: 1px solid var(--border); }
+        details.folder > summary { padding: 0.5rem 0; cursor: pointer; }
+        details.folder > .folder-body { padding: 0 0 0.75rem 1.25rem; }
+        .count { color: var(--muted); font-size: 0.9rem; }
+
+        .fields { overflow-x: auto; }
+        .fields table { border-collapse: collapse; font-size: 0.9rem; margin-top: 0.5rem; }
+        .fields th, .fields td {
+            border: 1px solid var(--border);
+            padding: 0.35rem 0.6rem;
+            text-align: left;
+            vertical-align: top;
+        }
+        .fields th { background: var(--card-bg); white-space: nowrap; }
+        .fields td.prose { overflow-wrap: anywhere; min-width: 12rem; }
         .file-entry {
             padding: 0.5rem 0;
             border-bottom: 1px solid var(--border);
@@ -227,23 +245,64 @@
         // Track the currently displayed source so search can return to it.
         var currentSource = ROOT;
 
-        // Extract plain text from HTML for full-text search
+        // Files stay visible without a click up to this many per source.
+        var OPEN_FILES_LIMIT = 30;
+        // How many of a field's values the data dictionary spells out.
+        var SHOWN_VALUES = 8;
+
+        // Extract plain text from HTML for full-text search. A parsed
+        // document is inert: unlike an element, it never loads images.
         function htmlToText(html) {
-            var div = document.createElement('div');
-            div.innerHTML = html;
-            return div.textContent || '';
+            return new DOMParser().parseFromString(html, 'text/html').body.textContent || '';
+        }
+
+        // Frontmatter values can be lists or mappings.
+        function valueToText(value) {
+            return (value !== null && typeof value === 'object') ? JSON.stringify(value) : String(value);
+        }
+
+        function element(tag, className, text) {
+            var el = document.createElement(tag);
+            if (className) el.className = className;
+            if (text !== undefined) el.textContent = text;
+            return el;
+        }
+
+        function section(title) {
+            var el = element('div', 'section');
+            el.appendChild(element('h3', '', title));
+            return el;
+        }
+
+        // A folded block. fill(body) runs the first time it opens, so a
+        // folder of thousands of files costs nothing until someone looks.
+        function folded(label, note, open, fill) {
+            var details = element('details', 'folder');
+            var summary = element('summary', '', label + ' ');
+            summary.appendChild(element('span', 'count', note));
+            details.appendChild(summary);
+            var body = element('div', 'folder-body');
+            details.appendChild(body);
+            var filled = false;
+            function fillOnce() {
+                if (!filled && details.open) { filled = true; fill(body); }
+            }
+            details.addEventListener('toggle', fillOnce);
+            details.open = open;
+            fillOnce();
+            return details;
         }
 
         // Recursively build search index for all sources
         function buildSearchIndex(sources) {
             for (var i = 0; i < sources.length; i++) {
                 var s = sources[i];
-                var parts = [s.name, s.description];
+                var parts = [s.name, s.location, s.description];
                 if (s.readme_html) parts.push(htmlToText(s.readme_html));
                 if (s.frontmatter) {
                     var keys = Object.keys(s.frontmatter);
                     for (var k = 0; k < keys.length; k++) {
-                        parts.push(String(s.frontmatter[keys[k]]));
+                        parts.push(valueToText(s.frontmatter[keys[k]]));
                     }
                 }
                 s._searchText = parts.join(' ').toLowerCase();
@@ -280,6 +339,11 @@
             var card = document.createElement('div');
             card.className = 'source-card';
             card.setAttribute('data-' + attrName, idx);
+            card.tabIndex = 0;
+            card.setAttribute('role', 'link');
+            card.addEventListener('keydown', function(e) {
+                if (e.key === 'Enter') card.click();
+            });
 
             var nameDiv = document.createElement('div');
             nameDiv.className = 'source-name';
@@ -295,6 +359,7 @@
             card.appendChild(descDiv);
 
             var metaParts = [];
+            if (source.location) metaParts.push(source.location);
             if (source.durable_formats && source.durable_formats.length) {
                 metaParts.push(source.durable_formats.join(', '));
             }
@@ -378,6 +443,99 @@
             return entry;
         }
 
+        // The producer's own guide: the entries of the README's contents field.
+        function renderGuide(guide) {
+            var el = section('What is here');
+            guide.forEach(function(g) {
+                var row = element('div', 'file-entry');
+                var a = element('a', 'file-link', g.name);
+                a.href = g.path;
+                row.appendChild(a);
+                if (g.description) row.appendChild(element('div', 'guide-desc', g.description));
+                el.appendChild(row);
+            });
+            return el;
+        }
+
+        // The data dictionary, from schema.yaml. Only what it states is shown.
+        function renderCollections(collections) {
+            var el = section('Data dictionary');
+            collections.forEach(function(c) {
+                var note = c.record_count === undefined ? '' : c.record_count.toLocaleString() + ' records';
+                el.appendChild(folded(c.name, note, false, function(body) {
+                    if (c.description) body.appendChild(element('p', '', c.description));
+                    if (c.uri) body.appendChild(element('p', 'guide-desc', c.uri));
+                    if (c.fields) body.appendChild(renderFields(c.fields));
+                }));
+            });
+            return el;
+        }
+
+        function renderFields(fields) {
+            var wrap = element('div', 'fields');
+            var table = element('table');
+            var explained = fields.some(function(f) { return f.description; });
+            var head = element('tr');
+            ['Field', 'Type', 'Records'].concat(explained ? ['Meaning'] : [], 'Values').forEach(function(title) {
+                head.appendChild(element('th', '', title));
+            });
+            table.appendChild(head);
+            fields.forEach(function(f) {
+                var values = '';
+                if (f.values) {
+                    values = f.values.slice(0, SHOWN_VALUES).join(', ');
+                    if (f.values.length > SHOWN_VALUES) {
+                        values += ', and ' + (f.values.length - SHOWN_VALUES) + ' more';
+                    }
+                } else if (f.example !== undefined) {
+                    values = 'e.g. ' + f.example;
+                }
+                var row = element('tr');
+                row.appendChild(element('td', '', f.name));
+                row.appendChild(element('td', '', f.type || ''));
+                row.appendChild(element('td', '', f.count === undefined ? '' : f.count.toLocaleString()));
+                if (explained) row.appendChild(element('td', 'prose', f.description || ''));
+                row.appendChild(element('td', 'prose', values));
+                table.appendChild(row);
+            });
+            wrap.appendChild(table);
+            return wrap;
+        }
+
+        // Files at the top of the source first, then one block per folder.
+        function renderFiles(files) {
+            var el = section('Files (' + files.length.toLocaleString() + ')');
+            var folders = new Map();
+            files.forEach(function(f) {
+                var cut = f.name.lastIndexOf('/');
+                var folder = cut < 0 ? '' : f.name.slice(0, cut);
+                if (!folders.has(folder)) folders.set(folder, []);
+                folders.get(folder).push(f);
+            });
+            function fill(body, entries) {
+                entries.forEach(function(f) { body.appendChild(createFileEntry(f)); });
+            }
+            var top = folders.get('') || [];
+            folders.delete('');
+            var names = Array.from(folders.keys()).sort();
+            if (top.length > OPEN_FILES_LIMIT) {
+                folders.set('.', top);
+                names.unshift('.');
+            } else {
+                fill(el, top);
+            }
+            names.forEach(function(folder) {
+                var entries = folders.get(folder);
+                var flagged = entries.filter(function(f) { return f.warns; }).length;
+                var note = entries.length.toLocaleString() + (entries.length === 1 ? ' file' : ' files');
+                if (flagged) note += ', ' + flagged + ' not in a durable format';
+                el.appendChild(folded(folder, note, files.length <= OPEN_FILES_LIMIT, function(body) {
+                    fill(body, entries);
+                }));
+            });
+            return el;
+        }
+
         function renderDetail(source) {
             detailEl.textContent = '';
 
@@ -414,7 +572,7 @@
                     label2.textContent = k;
                     var val2 = document.createElement('span');
                     val2.className = 'metadata-value';
-                    val2.textContent = String(meta[k]);
+                    val2.textContent = valueToText(meta[k]);
                     row2.appendChild(label2);
                     row2.appendChild(val2);
                     metaBox.appendChild(row2);
@@ -432,6 +590,8 @@
                 detailEl.appendChild(siteLink);
             }
 
+            if (source.guide.length) detailEl.appendChild(renderGuide(source.guide));
+
             // README content (pre-sanitized server-side by _sanitize_html)
             if (source.readme_html) {
                 var readmeDiv = document.createElement('div');
@@ -440,28 +600,13 @@
                 detailEl.appendChild(readmeDiv);
             }
 
-            // Data file links
-            if (source.data_files && source.data_files.length) {
-                var filesDiv = document.createElement('div');
-                filesDiv.className = 'data-files';
-                var h3 = document.createElement('h3');
-                h3.textContent = 'Data Files';
-                filesDiv.appendChild(h3);
-
-                for (var j = 0; j < source.data_files.length; j++) {
-                    filesDiv.appendChild(createFileEntry(source.data_files[j]));
-                }
-
-                detailEl.appendChild(filesDiv);
+            if (source.collections.length) {
+                detailEl.appendChild(renderCollections(source.collections));
             }
 
             // Children as navigable cards
             if (source.children && source.children.length) {
-                var childSection = document.createElement('div');
-                childSection.className = 'children-section';
-                var ch3 = document.createElement('h3');
-                ch3.textContent = 'Contents (' + source.children.length + ')';
-                childSection.appendChild(ch3);
+                var childSection = section('Sources (' + source.children.length + ')');
 
                 var childGrid = document.createElement('div');
                 childGrid.className = 'sources';
@@ -481,6 +626,8 @@
 
                 detailEl.appendChild(childSection);
             }
+
+            if (source.data_files.length) detailEl.appendChild(renderFiles(source.data_files));
         }
 
         function renderBreadcrumb() {
