@@ -1,6 +1,6 @@
 """longecho -- compliance validator, discovery, and site builder for durable personal archives."""
 
-__version__ = "0.6.1"
+__version__ = "0.7.0"
 
 from .build import BuildResult, build_site
 from .checker import (

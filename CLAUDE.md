@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 longecho is both a philosophy and a tool for durable personal archives. A directory is longecho-compliant if it has a README.md/README.txt + data in durable formats. The CLI validates compliance, queries archives, builds single-file browsable sites, and seals archives with `SHA256SUMS` checksums.
 
-**Status:** Alpha. v0.6.1 on PyPI (`pip install longecho`); 0.7.0 work (seal/verify, schema.yaml, one-walk tree) is under `[Unreleased]`. Design: `docs/superpowers/specs/2026-12-17-archive-of-archives-design.md`. The version lives only in `src/longecho/__init__.py`; pyproject reads it via `[tool.hatch.version]`.
+**Status:** Alpha. v0.7.0 on PyPI (`pip install longecho`): seal/verify, schema.yaml, one-walk tree. Design: `docs/superpowers/specs/2026-12-17-archive-of-archives-design.md`. The version lives only in `src/longecho/__init__.py`; pyproject reads it via `[tool.hatch.version]`.
 
 ## Commands
 

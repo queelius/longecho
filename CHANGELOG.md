@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-17
+
 Tried on two real llm-memex exports (3,407 and 130 conversations) under one
 hand-written README, and on a tree of 3,026 sources. The changes below come
 from what that showed.
