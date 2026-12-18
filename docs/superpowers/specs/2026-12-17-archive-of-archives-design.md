@@ -79,4 +79,5 @@ CI on GitHub then showed that Ubuntu 26.04 runners ship uutils coreutils 0.10.0 
 
 ## Follow-up outside this repo
 
-arkiv's unreleased `release/0.5.0` names `FIXITY.sha256` in `SPEC.md`, `bundle.py`, `archive.py`, and tests. It should say `SHA256SUMS` before release. See `../../ideas/arkiv-boundary.md`, item 8.
+- **arkiv, done.** The unreleased `release/0.5.0` named `FIXITY.sha256` in `SPEC.md`, `bundle.py`, `archive.py`, and tests. Commit `89fac5e` on that branch renames it to `SHA256SUMS`. The branch has never been pushed. See `../../ideas/arkiv-boundary.md`, item 8.
+- **llm-memex, open.** Its `schema.yaml` (`_compute_schema` in `llm_memex/exporters/arkiv_export.py`) breaks arkiv SPEC 2.2 in two ways. It writes `values` as Python text (`str(v)`, so a tag list becomes `('a', 'b')`), and it enumerates arrays and objects too, so up to 20 conversations' full note texts (`notes`, `conversation_notes`) are copied into the data dictionary that longecho shows in sites and in `query --json`. Left alone on 2026-12-17 because an audit was changing llm-memex at the time. The planned fix is arkiv 0.5.0's `write_archive`, which every memex exporter is meant to call. Even under SPEC 2.2, the first note list would still become `example`, so a key that holds the user's own writing should get a `description` and no `example`.
